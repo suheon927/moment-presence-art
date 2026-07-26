@@ -166,6 +166,18 @@ summary:focus-visible {
   background: #050606;
 }
 
+/*
+ * 운영자 화면의 미리보기는 실제 전시 화면과 같은 세로 비율로 보여줍니다.
+ * 관객이 볼 결과를 그대로 확인하면서 시간을 조절할 수 있습니다.
+ */
+.stage-wrap.is-portrait-preview {
+  aspect-ratio: 9 / 16;
+  min-height: 0;
+  max-height: calc(100vh - 210px);
+  margin: 0 auto;
+  width: auto;
+}
+
 /* ──────────────────────────────────────────────────────────────────────────
    작품 디자인
    아래의 색상, 글꼴, 정렬을 바꾸면 관객용 화면에도 그대로 반영됩니다.
@@ -176,6 +188,13 @@ summary:focus-visible {
   --ambient-strength: 0.08;
   position: relative;
   isolation: isolate;
+  /*
+   * 글자 크기와 배치를 창이 아니라 이 화면 자체를 기준으로 정합니다.
+   * 그래서 운영자 미리보기(작은 세로 상자)와 실제 전시 화면(큰 세로
+   * 모니터)에서 줄바꿈까지 똑같이 나옵니다.
+   */
+  container-type: size;
+  container-name: stage;
   width: 100%;
   height: 100%;
   min-height: inherit;
@@ -267,26 +286,69 @@ summary:focus-visible {
   place-items: center;
 }
 
+/*
+ * 세로로 긴 화면(전시용 모니터)에서는 화면을 꽉 채우지 않습니다.
+ * 관객의 시선이 닿는 위쪽 1/3 지점에 말씀을 모으고, 아래쪽은 비워
+ * 여백으로 둡니다. 글줄 길이도 짧게 잡아 고개를 덜 움직이게 합니다.
+ */
+@container stage (max-aspect-ratio: 1 / 1) {
+  .verse-frame {
+    inset: 14% 9% 30%;
+    align-items: start;
+    padding-top: 6%;
+  }
+
+  .verse-layer {
+    /* 폭을 퍼센트로 잡아, 화면 크기가 달라도 같은 자리에서 줄이 바뀝니다. */
+    width: min(calc(84% + 12% * (1 - var(--verse-scale))), 96%);
+  }
+
+  .verse-layer p {
+    /* cqw = 이 화면 폭의 1%. 미리보기와 실제 화면의 비율이 같아집니다. */
+    font-size: calc(7.4cqw * var(--verse-scale));
+  }
+
+  .verse-layer .verse-reference {
+    margin-top: 5%;
+    font-size: max(9px, 1.5cqw);
+  }
+}
+
+/* 아주 길게 누운 세로 화면(9:16 이상)에서는 조금 더 위로 올립니다. */
+@container stage (max-aspect-ratio: 10 / 16) {
+  .verse-frame {
+    inset: 12% 8% 34%;
+    padding-top: 4%;
+  }
+}
+
 .verse-layer {
+  /* 구절 길이에 따라 컴포넌트가 0.42~1 사이 값을 넣어 줍니다. */
+  --verse-scale: 1;
   grid-area: 1 / 1;
-  width: min(920px, 88%);
+  width: min(calc(880px + 340px * (1 - var(--verse-scale))), 92%);
   text-align: center;
-  will-change: opacity, filter, transform;
 }
 
 .verse-layer p {
   margin: 0;
   color: #eeebe3;
   font-family: var(--font-art);
-  font-size: clamp(34px, 5.2vw, 82px);
+  /* 가로 화면(미리보기·노트북)용 기본값. cqw는 이 화면 폭의 1%입니다. */
+  font-size: max(19px, calc(clamp(30px, 5.6cqw, 82px) * var(--verse-scale)));
   font-weight: 400;
-  line-height: 1.34;
-  letter-spacing: -0.045em;
-  text-wrap: balance;
+  /* 작아질수록 줄 간격과 자간을 조금 넓혀 읽기 편하게 합니다. */
+  line-height: calc(1.62 - 0.28 * var(--verse-scale));
+  letter-spacing: calc(-0.05em * var(--verse-scale));
+  /* 한글은 어절 단위로만 줄을 바꿉니다. 없으면 "하나님/의"처럼
+     단어 중간이 끊어집니다. */
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  text-wrap: pretty;
 }
 
-.verse-layer span {
-  display: block;
+/* 구절 출처. 본문 어절(.verse-word)에는 적용되지 않도록 좁게 지정합니다. */
+.verse-layer .verse-reference {
   margin-top: clamp(25px, 4vh, 48px);
   color: rgba(233, 229, 220, 0.52);
   font-family: var(--font-ui);
@@ -295,16 +357,53 @@ summary:focus-visible {
   text-transform: uppercase;
 }
 
-.verse-previous {
-  opacity: var(--old-opacity);
-  filter: blur(var(--old-blur));
-  transform: translateY(var(--old-translate));
+/* ── 말씀 전환: 어절이 하나씩 순서대로 오고 간다 ─────────────────────── */
+
+.verse-word,
+.verse-reference {
+  display: inline-block;
+  will-change: opacity, transform;
 }
 
-.verse-current {
-  opacity: var(--new-opacity);
-  filter: blur(var(--new-blur));
-  transform: translateY(var(--new-translate));
+.verse-reference {
+  display: block;
+}
+
+/* 등장: 아래에서 올라오며 나타납니다. */
+.is-entering .verse-word,
+.is-entering .verse-reference {
+  opacity: 0;
+  animation: verse-word-in var(--word-duration, 620ms) var(--word-delay, 0ms)
+    cubic-bezier(0.17, 0.84, 0.24, 1) both;
+}
+
+/* 퇴장: 위로 빠져나가며 사라집니다. */
+.is-leaving .verse-word,
+.is-leaving .verse-reference {
+  animation: verse-word-out var(--word-duration, 440ms) var(--word-delay, 0ms)
+    cubic-bezier(0.45, 0, 0.7, 0.2) both;
+}
+
+@keyframes verse-word-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 0.62em, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes verse-word-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -0.5em, 0);
+  }
 }
 
 .stage-foot {
@@ -885,6 +984,125 @@ summary:focus-visible {
   flex: 1;
 }
 
+/* ── 말씀 순서 ─────────────────────────────────────────────────────────── */
+
+.order-tabs {
+  display: flex;
+  border: 1px solid var(--line);
+}
+
+.order-tabs button {
+  flex: 1;
+  min-height: 32px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+.order-tabs button:last-child {
+  border-right: 0;
+}
+
+.order-tabs button.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.order-hint {
+  margin: 10px 0 0;
+  color: #6f736f;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.order-list {
+  margin: 12px 0 0;
+  padding: 0;
+  max-height: 300px;
+  overflow-y: auto;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.order-list li {
+  display: grid;
+  grid-template-columns: 26px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 2px;
+  border-bottom: 1px solid rgba(236, 231, 220, 0.06);
+}
+
+.order-list li.is-current {
+  background: rgba(214, 255, 103, 0.06);
+}
+
+.order-list b {
+  color: #5f635f;
+  font-size: 9px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.order-list li.is-current b {
+  color: var(--accent);
+}
+
+.order-jump {
+  display: grid;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+}
+
+.order-jump strong {
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.order-jump small {
+  color: #6f736f;
+  font-size: 9px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.order-move {
+  display: flex;
+  gap: 2px;
+}
+
+.order-move button {
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.order-move button:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.order-move button:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
 @media (max-width: 1080px) {
   .workspace {
     grid-template-columns: 1fr;
@@ -986,5 +1204,36 @@ summary:focus-visible {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  /* 어절이 움직이지 않고 밝기만으로 나타나고 사라집니다. */
+  .is-entering .verse-word,
+  .is-entering .verse-reference,
+  .is-leaving .verse-word,
+  .is-leaving .verse-reference {
+    animation-duration: 260ms !important;
+    animation-delay: 0ms !important;
+  }
+
+  @keyframes verse-word-in {
+    from {
+      opacity: 0;
+      transform: none;
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @keyframes verse-word-out {
+    from {
+      opacity: 1;
+      transform: none;
+    }
+    to {
+      opacity: 0;
+      transform: none;
+    }
   }
 }

@@ -23,15 +23,19 @@ export type PresenceEngineState = {
   chargeMs: number;
   transitionElapsedMs: number;
   cooldownRemainingMs: number;
-  verseIndex: number;
-  previousVerseIndex: number;
+  /**
+   * 재생 순서상 몇 번째인지입니다. 실제 구절은 app/lib/verse-order.ts의
+   * 순서 배열이 결정하므로, 이 값 자체는 구절 번호가 아닙니다.
+   */
+  orderIndex: number;
+  previousOrderIndex: number;
 };
 
 const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value));
 
 export function createPresenceEngine(
-  initialVerseIndex = 0,
+  initialOrderIndex = 0,
 ): PresenceEngineState {
   return {
     phase: "idle",
@@ -42,8 +46,8 @@ export function createPresenceEngine(
     chargeMs: 0,
     transitionElapsedMs: 0,
     cooldownRemainingMs: 0,
-    verseIndex: initialVerseIndex,
-    previousVerseIndex: initialVerseIndex,
+    orderIndex: initialOrderIndex,
+    previousOrderIndex: initialOrderIndex,
   };
 }
 
@@ -52,7 +56,7 @@ export function advancePresenceEngine(
   rawPresent: boolean,
   deltaMs: number,
   timing: PresenceTiming,
-  verseCount: number,
+  orderLength: number,
 ): PresenceEngineState {
   const dt = clamp(Number.isFinite(deltaMs) ? deltaMs : 0, 0, 1000);
   const next = { ...previous, rawPresent };
@@ -128,7 +132,7 @@ export function advancePresenceEngine(
   }
 
   if (next.chargeMs >= Math.max(1, timing.requiredPresenceMs)) {
-    return forceNextVerse(next, verseCount);
+    return forceNextVerse(next, orderLength);
   }
 
   return next;
@@ -136,17 +140,58 @@ export function advancePresenceEngine(
 
 export function forceNextVerse(
   previous: PresenceEngineState,
-  verseCount: number,
+  orderLength: number,
 ): PresenceEngineState {
-  const safeVerseCount = Math.max(1, Math.floor(verseCount));
+  const safeLength = Math.max(1, Math.floor(orderLength));
   return {
     ...previous,
     phase: "transitioning",
-    previousVerseIndex: previous.verseIndex,
-    verseIndex: (previous.verseIndex + 1) % safeVerseCount,
+    previousOrderIndex: previous.orderIndex,
+    orderIndex: (previous.orderIndex + 1) % safeLength,
     transitionElapsedMs: 0,
     cooldownRemainingMs: 0,
   };
+}
+
+const PHASES: PresencePhase[] = [
+  "idle",
+  "warming",
+  "gathering",
+  "transitioning",
+  "cooldown",
+];
+
+const NUMERIC_FIELDS = [
+  "presenceRunMs",
+  "absenceRunMs",
+  "chargeMs",
+  "transitionElapsedMs",
+  "cooldownRemainingMs",
+  "orderIndex",
+  "previousOrderIndex",
+] as const;
+
+/**
+ * 다른 창에서 받은 상태가 지금 코드와 같은 형식인지 확인합니다.
+ *
+ * 작품을 업데이트한 뒤 운영자 창만 새로 고치면 두 창의 형식이 어긋날 수
+ * 있습니다. 그때 값을 그대로 쓰면 화면에 NaN이 뜨므로, 형식이 다른
+ * 메시지는 아예 받지 않습니다.
+ */
+export function isPresenceEngineState(
+  value: unknown,
+): value is PresenceEngineState {
+  if (typeof value !== "object" || value === null) return false;
+  const state = value as Record<string, unknown>;
+
+  if (!PHASES.includes(state.phase as PresencePhase)) return false;
+  if (typeof state.rawPresent !== "boolean") return false;
+  if (typeof state.confirmedPresent !== "boolean") return false;
+
+  return NUMERIC_FIELDS.every(
+    (field) =>
+      typeof state[field] === "number" && Number.isFinite(state[field]),
+  );
 }
 
 export function getChargeProgress(

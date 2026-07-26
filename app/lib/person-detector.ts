@@ -50,12 +50,12 @@ export class BrowserPersonDetector {
     }
   }
 
-  detect(
-    video: HTMLVideoElement,
-    timestampMs: number,
-    confidence: number,
-    minimumArea: number,
-  ): PersonBox[] {
+  /**
+   * 한 프레임의 감지 결과를 화면 비율(0~1) 좌표로 돌려줍니다.
+   * 확률과 크기로 걸러내는 일은 person-tracker가 여러 프레임을 함께
+   * 보면서 처리하므로, 여기서는 판단하지 않습니다.
+   */
+  detect(video: HTMLVideoElement, timestampMs: number): PersonBox[] {
     if (!this.detector || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
       return [];
     }
@@ -66,13 +66,7 @@ export class BrowserPersonDetector {
 
     return result.detections
       .map((detection) =>
-        this.toPersonBox(
-          detection,
-          sourceWidth,
-          sourceHeight,
-          confidence,
-          minimumArea,
-        ),
+        this.toPersonBox(detection, sourceWidth, sourceHeight),
       )
       .filter((box): box is PersonBox => box !== null);
   }
@@ -86,19 +80,11 @@ export class BrowserPersonDetector {
     detection: Detection,
     sourceWidth: number,
     sourceHeight: number,
-    confidence: number,
-    minimumArea: number,
   ): PersonBox | null {
     const category = detection.categories[0];
     const box = detection.boundingBox;
 
-    if (!category || !box || category.score < confidence) return null;
-    if (
-      (box.width * box.height) / (sourceWidth * sourceHeight) <
-      minimumArea
-    ) {
-      return null;
-    }
+    if (!category || !box) return null;
 
     return {
       x: box.originX / sourceWidth,

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Fragment,
   type CSSProperties,
   type ChangeEvent,
   useCallback,
@@ -14,6 +15,7 @@ import {
   DEFAULT_SETTINGS,
   VERSES,
   type ArtworkSettings,
+  type Verse,
 } from "../artwork.config";
 import {
   advancePresenceEngine,
@@ -21,27 +23,54 @@ import {
   forceNextVerse,
   getChargeProgress,
   getTransitionProgress,
+  isPresenceEngineState,
   type PresenceEngineState,
   type PresencePhase,
-  type PresenceTiming,
 } from "../lib/presence-engine";
+import {
+  SETTING_LIMITS,
+  clampSetting,
+  normalizeSettings,
+  toTiming,
+} from "../lib/settings";
 import {
   BrowserPersonDetector,
   type PersonBox,
 } from "../lib/person-detector";
+import {
+  advanceTracker,
+  countPendingTracks,
+  createTrackerState,
+  getConfirmedPeople,
+  toTrackerConfig,
+} from "../lib/person-tracker";
+import {
+  createSequentialOrder,
+  createShuffledOrder,
+  findOrderPosition,
+  moveOrderItem,
+  normalizeOrder,
+  type VerseOrderMode,
+} from "../lib/verse-order";
 
 type InputMode = "manual" | "video" | "camera";
 type ModelStatus = "idle" | "loading" | "ready" | "error";
 
+// 설정과 순서는 바뀔 때만, 상태는 매 tick 보냅니다. 관객용 창이 뒤늦게
+// 열리면 request-state로 세 종류를 한 번씩 다시 받습니다.
 type DisplayMessage =
   | { type: "request-state" }
+  | { type: "settings"; settings: ArtworkSettings }
+  | { type: "order"; order: number[] }
   | {
       type: "state";
       engine: PresenceEngineState;
-      settings: ArtworkSettings;
       rawPresent: boolean;
-      peopleCount: number;
     };
+
+// artwork.config.ts의 기본값도 한 번 검증해, 손으로 고친 값이 범위를
+// 벗어나도 작품이 멈추지 않게 합니다.
+const BASE_SETTINGS = normalizeSettings(DEFAULT_SETTINGS);
 
 const PHASE_LABEL: Record<PresencePhase, string> = {
   idle: "기다리는 중",
@@ -51,47 +80,184 @@ const PHASE_LABEL: Record<PresencePhase, string> = {
   cooldown: "잠시 쉬는 중",
 };
 
-const toTiming = (settings: ArtworkSettings): PresenceTiming => ({
-  warmupMs: settings.warmupSeconds * 1000,
-  requiredPresenceMs: settings.requiredPresenceSeconds * 1000,
-  transitionMs: settings.transitionSeconds * 1000,
-  cooldownMs: settings.cooldownSeconds * 1000,
-  absenceGraceMs: settings.absenceGraceSeconds * 1000,
-  absenceDecayRate: settings.absenceDecayRate,
-});
+// 비율(0.018)과 제어판 표시(1.8%) 사이를 오갈 때 소수점 오차를 남기지 않습니다.
+const toPercent = (ratio: number) => Math.round(ratio * 1000) / 10;
+
+// 말씀은 어절 하나씩 순서대로 나타나고 사라집니다. 전환 시간을 세 구간으로
+// 나눠, 이전 말씀이 다 빠져나간 뒤에 다음 말씀이 들어오게 합니다.
+//
+//   0%          35%        40%                     100%
+//   ├ 이전 어절 빠짐 ┤ (쉼) ├ 다음 어절 등장 ─────────┤
+const VERSE_LEAVE_WINDOW = 0.35;
+const VERSE_ENTER_START = 0.4;
+
+// 어절 하나가 나타나거나 사라지는 데 걸리는 시간
+const VERSE_WORD_IN_MS = 620;
+const VERSE_WORD_OUT_MS = 440;
+
+// 어절 사이 시간차의 상한. 짧은 구절이 늘어지지 않게 막습니다.
+const VERSE_STAGGER_IN_MS = 190;
+const VERSE_STAGGER_OUT_MS = 70;
+
+type VerseRole = "entering" | "leaving";
+
+/**
+ * 어절 수와 전환 시간에 맞춰 시간차를 정합니다. 구절이 길면 시간차를
+ * 좁혀, 주어진 구간 안에서 마지막 어절까지 반드시 나타나게 합니다.
+ */
+function wordTiming(wordCount: number, transitionMs: number, role: VerseRole) {
+  const gaps = Math.max(1, wordCount - 1);
+
+  if (role === "leaving") {
+    const window = Math.max(
+      VERSE_WORD_OUT_MS,
+      transitionMs * VERSE_LEAVE_WINDOW,
+    );
+    return {
+      offsetMs: 0,
+      durationMs: VERSE_WORD_OUT_MS,
+      staggerMs: Math.max(
+        0,
+        Math.min(VERSE_STAGGER_OUT_MS, (window - VERSE_WORD_OUT_MS) / gaps),
+      ),
+    };
+  }
+
+  const offsetMs = transitionMs * VERSE_ENTER_START;
+  const window = Math.max(VERSE_WORD_IN_MS, transitionMs - offsetMs);
+  return {
+    offsetMs,
+    durationMs: VERSE_WORD_IN_MS,
+    staggerMs: Math.max(
+      0,
+      Math.min(VERSE_STAGGER_IN_MS, (window - VERSE_WORD_IN_MS) / gaps),
+    ),
+  };
+}
+
+// 긴 구절이 화면을 넘치지 않도록 글자 크기를 줄입니다. 글자 수의
+// 제곱근에 반비례시키면 구절 길이가 달라도 글 덩어리의 높이가
+// 비슷하게 유지됩니다.
+const VERSE_CHARACTER_BUDGET = 64;
+
+const verseScale = (text: string) => {
+  const length = Math.max(1, [...text].length);
+  const scale = Math.min(
+    1,
+    Math.max(0.42, Math.sqrt(VERSE_CHARACTER_BUDGET / length)),
+  );
+  return Math.round(scale * 1000) / 1000;
+};
 
 const formatSeconds = (milliseconds: number) =>
   `${Math.max(0, milliseconds / 1000).toFixed(milliseconds < 10000 ? 1 : 0)}초`;
 
+/** 재생 순서상 position번째에 놓인 말씀입니다. */
+function verseAt(order: number[], position: number): Verse {
+  const list = order.length > 0 ? order : [0];
+  const slot = ((position % list.length) + list.length) % list.length;
+  return VERSES[list[slot]] ?? VERSES[0];
+}
+
+/**
+ * 말씀 한 겹입니다. 어절마다 시간차를 준 CSS 애니메이션으로 나타나고
+ * 사라집니다. 진행률을 매 프레임 계산하지 않으므로 화면이 60fps로
+ * 부드럽게 움직입니다.
+ */
+function VerseLayer({
+  verse,
+  role,
+  transitionMs,
+  animate,
+}: {
+  verse: Verse;
+  role: VerseRole;
+  transitionMs: number;
+  animate: boolean;
+}) {
+  // 마운트 시점의 값만 기억합니다. 애니메이션이 도는 중에 설정이 바뀌어도
+  // 다시 처음부터 재생되지 않습니다.
+  const [entrance] = useState(animate);
+  const [lockedTransitionMs] = useState(transitionMs);
+
+  const words = useMemo(
+    () => verse.text.split(/\s+/).filter(Boolean),
+    [verse.text],
+  );
+  // 출처도 마지막 한 칸을 차지하므로 함께 세어야 전환 시간 안에 끝납니다.
+  const timing = wordTiming(words.length + 1, lockedTransitionMs, role);
+  const moving = role === "leaving" || entrance;
+
+  const delayFor = (index: number) =>
+    `${Math.round(timing.offsetMs + index * timing.staggerMs)}ms`;
+
+  return (
+    <article
+      className={`verse-layer ${
+        moving ? (role === "leaving" ? "is-leaving" : "is-entering") : ""
+      }`}
+      style={
+        {
+          "--verse-scale": verseScale(verse.text),
+          "--word-duration": `${timing.durationMs}ms`,
+        } as CSSProperties
+      }
+      aria-hidden={role === "leaving" ? "true" : undefined}
+    >
+      <p>
+        {words.map((word, index) => (
+          <Fragment key={`${index}-${word}`}>
+            {index > 0 ? " " : null}
+            <span
+              className="verse-word"
+              style={{ "--word-delay": delayFor(index) } as CSSProperties}
+            >
+              {word}
+            </span>
+          </Fragment>
+        ))}
+      </p>
+      <span
+        className="verse-reference"
+        style={{ "--word-delay": delayFor(words.length) } as CSSProperties}
+      >
+        {verse.reference}
+      </span>
+    </article>
+  );
+}
+
 function ArtworkStage({
   engine,
   settings,
+  order,
   rawPresent,
   displayOnly,
 }: {
   engine: PresenceEngineState;
   settings: ArtworkSettings;
+  order: number[];
   rawPresent: boolean;
   displayOnly?: boolean;
 }) {
   const timing = toTiming(settings);
   const transitionProgress = getTransitionProgress(engine, timing);
   const chargeProgress = getChargeProgress(engine, timing);
-  const current = VERSES[engine.verseIndex] ?? VERSES[0];
-  const previous = VERSES[engine.previousVerseIndex] ?? current;
+  const current = verseAt(order, engine.orderIndex);
+  const previous = verseAt(order, engine.previousOrderIndex);
+
+  const isTransitioning = engine.phase === "transitioning";
+  // 두 구절이 교차하는 순간 배경 빛이 한 번 부풀어 오릅니다.
+  const bloom = isTransitioning ? Math.sin(transitionProgress * Math.PI) : 0;
 
   const stageStyle = {
     "--charge-progress": `${chargeProgress * 100}%`,
-    "--ambient-strength": Math.max(0.08, chargeProgress),
-    "--old-opacity":
-      engine.phase === "transitioning" ? 1 - transitionProgress : 0,
-    "--new-opacity":
-      engine.phase === "transitioning" ? transitionProgress : 1,
-    "--old-blur": `${transitionProgress * 10}px`,
-    "--new-blur": `${(1 - transitionProgress) * 10}px`,
-    "--old-translate": `${transitionProgress * -20}px`,
-    "--new-translate": `${(1 - transitionProgress) * 20}px`,
+    "--ambient-strength": Math.max(0.08, chargeProgress, bloom),
+    "--transition-bloom": bloom,
   } as CSSProperties;
+
+  const total = Math.max(1, order.length);
+  const pad = String(total).length;
 
   return (
     <section
@@ -106,23 +272,31 @@ function ArtworkStage({
       <div className="ambient ambient-two" aria-hidden="true" />
       <div className="grain" aria-hidden="true" />
 
-      <div className="verse-frame">
-        {engine.phase === "transitioning" && (
-          <article className="verse-layer verse-previous" aria-hidden="true">
-            <p>{previous.text}</p>
-            <span>{previous.reference}</span>
-          </article>
+      {/* 낭독 영역은 구절이 바뀌어도 유지되도록 바깥에 둡니다. */}
+      <div className="verse-frame" aria-live="polite">
+        {isTransitioning && (
+          <VerseLayer
+            key={`leaving-${previous.id}-${engine.previousOrderIndex}`}
+            verse={previous}
+            role="leaving"
+            transitionMs={timing.transitionMs}
+            animate
+          />
         )}
-        <article className="verse-layer verse-current" aria-live="polite">
-          <p>{current.text}</p>
-          <span>{current.reference}</span>
-        </article>
+        {/* key를 구절마다 바꿔, 새 구절이 들어올 때마다 어절 애니메이션이
+            처음부터 재생되게 합니다. */}
+        <VerseLayer
+          key={`entering-${current.id}-${engine.orderIndex}`}
+          verse={current}
+          role="entering"
+          transitionMs={timing.transitionMs}
+          animate={isTransitioning}
+        />
       </div>
 
       <div className="stage-foot">
         <span className="stage-index">
-          {String(engine.verseIndex + 1).padStart(2, "0")} /{" "}
-          {String(VERSES.length).padStart(2, "0")}
+          {String(engine.orderIndex + 1).padStart(pad, "0")} / {total}
         </span>
         <span className="presence-whisper">
           <i aria-hidden="true" />
@@ -182,8 +356,7 @@ export function PresenceArtwork({
 }: {
   displayOnly?: boolean;
 }) {
-  const [settings, setSettings] =
-    useState<ArtworkSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<ArtworkSettings>(BASE_SETTINGS);
   const [engine, setEngine] = useState<PresenceEngineState>(() =>
     createPresenceEngine(),
   );
@@ -200,6 +373,13 @@ export function PresenceArtwork({
   const [videoName, setVideoName] = useState("");
   const [videoAspect, setVideoAspect] = useState(16 / 9);
   const [showDisplayPrompt, setShowDisplayPrompt] = useState(displayOnly);
+  const [pendingTracks, setPendingTracks] = useState(0);
+  // 서버와 첫 화면이 같아야 하므로 순서대로 시작한 뒤, 화면이 뜬 다음
+  // 저장된 순서를 불러오거나 무작위로 섞습니다.
+  const [order, setOrder] = useState<number[]>(() =>
+    createSequentialOrder(VERSES.length),
+  );
+  const [orderMode, setOrderMode] = useState<VerseOrderMode>("shuffled");
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -213,17 +393,19 @@ export function PresenceArtwork({
   const settingsLoadedRef = useRef(false);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const mediaOperationRef = useRef(0);
+  const trackerRef = useRef(createTrackerState());
+  const orderRef = useRef(order);
+  const orderLoadedRef = useRef(false);
+  const displayWindowRef = useRef<Window | null>(null);
 
   const timing = useMemo(() => toTiming(settings), [settings]);
   const chargeProgress = getChargeProgress(engine, timing);
   const peopleCount =
     inputMode === "manual" ? (manualPresent ? 1 : 0) : people.length;
-  const latestDisplayStateRef = useRef<DisplayMessage>({
+  const latestStateMessageRef = useRef<DisplayMessage>({
     type: "state",
     engine,
-    settings,
     rawPresent,
-    peopleCount,
   });
 
   const updateRawPresence = useCallback((present: boolean) => {
@@ -242,14 +424,58 @@ export function PresenceArtwork({
   }, [displayOnly, settings]);
 
   useEffect(() => {
-    latestDisplayStateRef.current = {
-      type: "state",
-      engine,
-      settings,
-      rawPresent,
-      peopleCount,
-    };
-  }, [engine, peopleCount, rawPresent, settings]);
+    latestStateMessageRef.current = { type: "state", engine, rawPresent };
+  }, [engine, rawPresent]);
+
+  useEffect(() => {
+    orderRef.current = order;
+    if (!displayOnly && orderLoadedRef.current) {
+      window.localStorage.setItem(
+        ARTWORK_META.orderStorageKey,
+        JSON.stringify({ mode: orderMode, order }),
+      );
+    }
+  }, [displayOnly, order, orderMode]);
+
+  useEffect(() => {
+    if (displayOnly) {
+      orderLoadedRef.current = true;
+      return;
+    }
+
+    const stored = window.localStorage.getItem(ARTWORK_META.orderStorageKey);
+    let restored: number[] | null = null;
+    let mode: VerseOrderMode = "shuffled";
+
+    if (stored) {
+      try {
+        const parsed = JSON.parse(stored) as {
+          mode?: unknown;
+          order?: unknown;
+        };
+        mode = parsed.mode === "sequential" ? "sequential" : "shuffled";
+        restored = normalizeOrder(parsed.order, VERSES.length);
+      } catch {
+        window.localStorage.removeItem(ARTWORK_META.orderStorageKey);
+      }
+    }
+
+    // 저장된 순서가 없으면 무작위로 섞어 시작합니다. 서버가 그린 첫
+    // 화면과 어긋나지 않도록 화면이 뜬 다음에 바꿉니다.
+    const next =
+      restored ??
+      (mode === "sequential"
+        ? createSequentialOrder(VERSES.length)
+        : createShuffledOrder(VERSES.length));
+
+    const timer = window.setTimeout(() => {
+      setOrderMode(mode);
+      setOrder(next);
+      setEngine(createPresenceEngine());
+    }, 0);
+    orderLoadedRef.current = true;
+    return () => window.clearTimeout(timer);
+  }, [displayOnly]);
 
   useEffect(() => {
     if (displayOnly) return;
@@ -259,10 +485,11 @@ export function PresenceArtwork({
       return;
     }
     try {
-      const storedSettings = {
-        ...DEFAULT_SETTINGS,
-        ...JSON.parse(stored),
-      } as ArtworkSettings;
+      // 저장된 값은 손으로 고칠 수 있으므로 그대로 믿지 않습니다.
+      const storedSettings = normalizeSettings(
+        JSON.parse(stored),
+        BASE_SETTINGS,
+      );
       const timer = window.setTimeout(() => setSettings(storedSettings), 0);
       settingsLoadedRef.current = true;
       return () => window.clearTimeout(timer);
@@ -278,13 +505,35 @@ export function PresenceArtwork({
     channelRef.current = channel;
 
     channel.onmessage = (event: MessageEvent<DisplayMessage>) => {
-      if (event.data.type === "request-state" && !displayOnly) {
-        channel.postMessage(latestDisplayStateRef.current);
+      const message = event.data;
+
+      if (message.type === "request-state") {
+        if (displayOnly) return;
+        channel.postMessage({
+          type: "settings",
+          settings: settingsRef.current,
+        } satisfies DisplayMessage);
+        channel.postMessage({
+          type: "order",
+          order: orderRef.current,
+        } satisfies DisplayMessage);
+        channel.postMessage(latestStateMessageRef.current);
+        return;
       }
-      if (event.data.type === "state" && displayOnly) {
-        setEngine(event.data.engine);
-        setSettings(event.data.settings);
-        setRawPresent(event.data.rawPresent);
+
+      if (!displayOnly) return;
+      if (message.type === "settings") {
+        setSettings(normalizeSettings(message.settings, BASE_SETTINGS));
+      }
+      if (message.type === "order") {
+        setOrder(normalizeOrder(message.order, VERSES.length));
+      }
+      if (message.type === "state") {
+        // 형식이 다른 창에서 온 상태는 무시합니다. 화면에 NaN이 뜨거나
+        // 멈추는 것보다, 마지막으로 받은 정상 상태를 유지하는 편이 낫습니다.
+        if (!isPresenceEngineState(message.engine)) return;
+        setEngine(message.engine);
+        setRawPresent(message.rawPresent === true);
       }
     };
 
@@ -303,11 +552,25 @@ export function PresenceArtwork({
     channelRef.current?.postMessage({
       type: "state",
       engine,
-      settings,
       rawPresent,
-      peopleCount,
     } satisfies DisplayMessage);
-  }, [displayOnly, engine, peopleCount, rawPresent, settings]);
+  }, [displayOnly, engine, rawPresent]);
+
+  useEffect(() => {
+    if (displayOnly) return;
+    channelRef.current?.postMessage({
+      type: "settings",
+      settings,
+    } satisfies DisplayMessage);
+  }, [displayOnly, settings]);
+
+  useEffect(() => {
+    if (displayOnly) return;
+    channelRef.current?.postMessage({
+      type: "order",
+      order,
+    } satisfies DisplayMessage);
+  }, [displayOnly, order]);
 
   useEffect(() => {
     if (displayOnly) return;
@@ -324,7 +587,7 @@ export function PresenceArtwork({
           rawPresentRef.current,
           delta,
           currentTiming,
-          VERSES.length,
+          orderRef.current.length,
         ),
       );
     }, 100);
@@ -351,7 +614,9 @@ export function PresenceArtwork({
     }
 
     setMediaReady(false);
+    trackerRef.current = createTrackerState();
     setPeople([]);
+    setPendingTracks(0);
     updateRawPresence(false);
   }, [updateRawPresence]);
 
@@ -419,16 +684,23 @@ export function PresenceArtwork({
         lastDetectionAt = now;
         lastVideoTime = video.currentTime;
         try {
-          const boxes = detector.detect(
-            video,
-            now,
-            currentSettings.detectionConfidence,
-            currentSettings.minimumPersonArea,
+          // 한 프레임의 판단을 그대로 쓰지 않고, 여러 프레임에 걸쳐 같은
+          // 자리에서 반복해 보인 대상만 사람으로 확정합니다.
+          trackerRef.current = advanceTracker(
+            trackerRef.current,
+            detector.detect(video, now),
+            toTrackerConfig(currentSettings),
           );
-          setPeople(boxes);
-          updateRawPresence(boxes.length > 0);
+          const confirmed = getConfirmedPeople(trackerRef.current);
+          setPeople(confirmed);
+          setPendingTracks(countPendingTracks(trackerRef.current));
+          updateRawPresence(confirmed.length > 0);
+          // 일시적인 오류로 남은 안내문은 정상 감지가 돌아오면 지웁니다.
+          setMediaError((current) => (current ? "" : current));
         } catch (error) {
+          trackerRef.current = createTrackerState();
           setPeople([]);
+          setPendingTracks(0);
           updateRawPresence(false);
           setMediaError(
             error instanceof Error
@@ -444,13 +716,19 @@ export function PresenceArtwork({
         // 카메라 케이블이 빠지거나 영상이 정지되면 마지막 감지 결과가
         // 화면에 영구히 남지 않도록 안전하게 "사람 없음"으로 되돌립니다.
         lastDetectionAt = now;
+        trackerRef.current = createTrackerState();
         setPeople([]);
+        setPendingTracks(0);
         updateRawPresence(false);
       }
     };
 
     const timer = window.setInterval(detect, 100);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      // 입력을 바꾸면 이전 화면에서 쌓은 추적 기록을 버립니다.
+      trackerRef.current = createTrackerState();
+    };
   }, [
     displayOnly,
     inputMode,
@@ -675,11 +953,49 @@ export function PresenceArtwork({
     [ensureDetector, stopMedia, updateRawPresence],
   );
 
-  const updateSetting = <Key extends keyof ArtworkSettings>(
-    key: Key,
-    value: ArtworkSettings[Key],
-  ) => {
-    setSettings((current) => ({ ...current, [key]: value }));
+  const updateSetting = (key: keyof ArtworkSettings, value: number) => {
+    setSettings((current) => ({
+      ...current,
+      [key]: clampSetting(key, value, current[key]),
+    }));
+  };
+
+  /**
+   * 순서를 바꿔도 지금 보이는 구절은 그대로 유지합니다. 운영 중에 목록을
+   * 손봐도 화면이 갑자기 튀지 않습니다.
+   */
+  const applyOrder = (next: number[], mode?: VerseOrderMode) => {
+    const currentVerseIndex = order[engine.orderIndex] ?? 0;
+    setOrder(next);
+    if (mode) setOrderMode(mode);
+    setEngine((current) => ({
+      ...current,
+      orderIndex: findOrderPosition(next, currentVerseIndex),
+      previousOrderIndex: findOrderPosition(next, currentVerseIndex),
+    }));
+  };
+
+  const shuffleOrder = () => {
+    applyOrder(createShuffledOrder(VERSES.length), "shuffled");
+  };
+
+  const resetOrder = () => {
+    applyOrder(createSequentialOrder(VERSES.length), "sequential");
+  };
+
+  const moveVerse = (position: number, offset: number) => {
+    applyOrder(moveOrderItem(order, position, position + offset));
+  };
+
+  const jumpToPosition = (position: number) => {
+    setEngine((current) => ({
+      ...current,
+      phase: "transitioning",
+      previousOrderIndex: current.orderIndex,
+      orderIndex: position,
+      transitionElapsedMs: 0,
+      cooldownRemainingMs: 0,
+    }));
   };
 
   const detectionBoxStyle = (person: PersonBox): CSSProperties => {
@@ -703,21 +1019,96 @@ export function PresenceArtwork({
     };
   };
 
-  const openDisplayWindow = () => {
+  /**
+   * PPT 발표 모드처럼, 관객용 창을 두 번째 화면(세로 모니터)에 바로
+   * 띄웁니다. Window Management 권한을 주면 화면을 스스로 찾아 옮기고,
+   * 권한이 없거나 지원하지 않는 브라우저에서는 일반 창으로 열립니다.
+   */
+  const openDisplayWindow = async () => {
     const displayUrl = new URL(window.location.href);
     displayUrl.searchParams.set("display", "1");
-    const child = window.open(
-      displayUrl,
-      "moment-artwork-display",
-      "popup=yes,width=1280,height=800",
-    );
+
+    let placement = "popup=yes,width=1280,height=800";
+    let target: { left: number; top: number; width: number; height: number } | null =
+      null;
+    let notice = "";
+
+    type ScreenDetailed = {
+      availLeft: number;
+      availTop: number;
+      availWidth: number;
+      availHeight: number;
+      isPrimary: boolean;
+    };
+    type ScreenDetails = {
+      screens: ScreenDetailed[];
+      currentScreen: ScreenDetailed;
+    };
+    const api = window as unknown as {
+      getScreenDetails?: () => Promise<ScreenDetails>;
+    };
+
+    if (typeof api.getScreenDetails === "function") {
+      try {
+        const details = await api.getScreenDetails();
+        // 지금 제어판이 있는 화면이 아닌 다른 화면 중, 가장 세로로 긴 것을
+        // 관객용으로 씁니다.
+        const others = details.screens.filter(
+          (screen) => screen !== details.currentScreen,
+        );
+        const chosen = others.sort(
+          (a, b) =>
+            b.availHeight / Math.max(1, b.availWidth) -
+            a.availHeight / Math.max(1, a.availWidth),
+        )[0];
+
+        if (chosen) {
+          target = {
+            left: chosen.availLeft,
+            top: chosen.availTop,
+            width: chosen.availWidth,
+            height: chosen.availHeight,
+          };
+          placement = `popup=yes,left=${target.left},top=${target.top},width=${target.width},height=${target.height}`;
+        } else {
+          notice =
+            "두 번째 화면을 찾지 못했습니다. 모니터를 확장 모드로 연결한 뒤 다시 눌러주세요.";
+        }
+      } catch {
+        notice =
+          "화면 배치 권한이 없어 일반 창으로 열었습니다. 창을 세로 모니터로 옮기고 전체 화면을 눌러주세요.";
+      }
+    } else {
+      notice =
+        "이 브라우저는 자동 화면 배치를 지원하지 않습니다. 창을 세로 모니터로 옮기고 전체 화면을 눌러주세요.";
+    }
+
+    const child = window.open(displayUrl, "moment-artwork-display", placement);
     if (!child) {
       setOperationNotice(
         "관객용 창이 차단되었습니다. 팝업을 허용하고 다시 시도해주세요.",
       );
-    } else {
-      setOperationNotice("");
+      return;
     }
+
+    displayWindowRef.current = child;
+    if (target) {
+      // 창이 만들어진 뒤 한 번 더 옮깁니다. 일부 브라우저는 window.open의
+      // 위치 지정을 무시합니다.
+      try {
+        child.moveTo(target.left, target.top);
+        child.resizeTo(target.width, target.height);
+      } catch {
+        // 옮기지 못해도 창 자체는 열려 있으므로 그대로 둡니다.
+      }
+    }
+    setOperationNotice(notice);
+  };
+
+  const closeDisplayWindow = () => {
+    displayWindowRef.current?.close();
+    displayWindowRef.current = null;
+    setOperationNotice("");
   };
 
   const enterFullscreen = async () => {
@@ -747,6 +1138,7 @@ export function PresenceArtwork({
         <ArtworkStage
           engine={engine}
           settings={settings}
+          order={order}
           rawPresent={rawPresent}
           displayOnly
         />
@@ -805,12 +1197,19 @@ export function PresenceArtwork({
             미리보기 전체 화면
           </button>
           <button
+            className="button-quiet"
+            type="button"
+            onClick={closeDisplayWindow}
+          >
+            관객용 화면 닫기
+          </button>
+          <button
             className="button-primary"
             type="button"
             onClick={openDisplayWindow}
             data-testid="open-display"
           >
-            관객용 화면 열기
+            세로 화면에 관객용 열기
           </button>
         </div>
       </header>
@@ -822,10 +1221,11 @@ export function PresenceArtwork({
 
       <div className="workspace">
         <section className="preview-column">
-          <div className="stage-wrap" ref={stageRef}>
+          <div className="stage-wrap is-portrait-preview" ref={stageRef}>
             <ArtworkStage
               engine={engine}
               settings={settings}
+              order={order}
               rawPresent={rawPresent}
             />
           </div>
@@ -996,7 +1396,9 @@ export function PresenceArtwork({
                 <i className={rawPresent ? "is-on" : ""} aria-hidden="true" />
                 {inputMode === "manual"
                   ? `수동 입력 · ${manualPresent ? "있음" : "없음"}`
-                  : `사람 ${peopleCount}명`}
+                  : `사람 ${peopleCount}명${
+                      pendingTracks > 0 ? ` · 확인 중 ${pendingTracks}` : ""
+                    }`}
               </span>
               <span>
                 {inputMode === "manual"
@@ -1047,9 +1449,7 @@ export function PresenceArtwork({
                   label="사람 확인"
                   hint="짧게 지나가는 사람은 반응하지 않게 합니다."
                   value={settings.warmupSeconds}
-                  min={0}
-                  max={10}
-                  step={0.5}
+                  {...SETTING_LIMITS.warmupSeconds}
                   unit="초"
                   onChange={(value) => updateSetting("warmupSeconds", value)}
                 />
@@ -1057,9 +1457,7 @@ export function PresenceArtwork({
                   label="필요한 머무름"
                   hint="이 시간이 누적되면 다음 말씀이 시작됩니다."
                   value={settings.requiredPresenceSeconds}
-                  min={3}
-                  max={120}
-                  step={1}
+                  {...SETTING_LIMITS.requiredPresenceSeconds}
                   unit="초"
                   onChange={(value) =>
                     updateSetting("requiredPresenceSeconds", value)
@@ -1069,9 +1467,7 @@ export function PresenceArtwork({
                   label="전환 시간"
                   hint="두 구절이 서로 스며드는 시간입니다."
                   value={settings.transitionSeconds}
-                  min={1}
-                  max={30}
-                  step={1}
+                  {...SETTING_LIMITS.transitionSeconds}
                   unit="초"
                   onChange={(value) => updateSetting("transitionSeconds", value)}
                 />
@@ -1079,45 +1475,171 @@ export function PresenceArtwork({
                   label="쉬는 시간"
                   hint="사람이 계속 있어도 곧바로 다시 바뀌지 않습니다."
                   value={settings.cooldownSeconds}
-                  min={0}
-                  max={180}
-                  step={5}
+                  {...SETTING_LIMITS.cooldownSeconds}
                   unit="초"
                   onChange={(value) => updateSetting("cooldownSeconds", value)}
                 />
                 <RangeSetting
+                  label="떠난 뒤 감소 속도"
+                  hint={
+                    settings.absenceDecayRate <= 0
+                      ? "사람이 떠나도 누적된 머무름을 그대로 유지합니다."
+                      : `사람이 떠나면 누적된 머무름이 약 ${Math.round(
+                          settings.requiredPresenceSeconds /
+                            settings.absenceDecayRate,
+                        )}초에 걸쳐 사라집니다.`
+                  }
+                  value={settings.absenceDecayRate}
+                  {...SETTING_LIMITS.absenceDecayRate}
+                  unit=""
+                  onChange={(value) => updateSetting("absenceDecayRate", value)}
+                />
+                <RangeSetting
                   label="인식 신뢰도"
-                  hint="오인식이 많으면 높이고, 놓치는 사람이 많으면 낮추세요."
+                  hint="새로 나타난 사람을 인정하는 기준입니다. 오인식이 많으면 높이세요."
                   value={settings.detectionConfidence}
-                  min={0.3}
-                  max={0.85}
-                  step={0.01}
+                  {...SETTING_LIMITS.detectionConfidence}
                   unit=""
                   onChange={(value) =>
                     updateSetting("detectionConfidence", value)
                   }
                 />
                 <RangeSetting
+                  label="유지 신뢰도"
+                  hint="이미 확인된 사람을 계속 따라가는 기준입니다. 인식 신뢰도보다 낮게 두세요."
+                  value={settings.holdConfidence}
+                  {...SETTING_LIMITS.holdConfidence}
+                  unit=""
+                  onChange={(value) => updateSetting("holdConfidence", value)}
+                />
+                <RangeSetting
+                  label="확정에 필요한 횟수"
+                  hint={`같은 자리에서 이만큼 반복해 보여야 사람으로 봅니다. 약 ${(
+                    (settings.confirmHits * settings.detectionIntervalMs) /
+                    1000
+                  ).toFixed(1)}초가 걸립니다. 사물 오인식이 있으면 올리세요.`}
+                  value={settings.confirmHits}
+                  {...SETTING_LIMITS.confirmHits}
+                  unit="회"
+                  onChange={(value) => updateSetting("confirmHits", value)}
+                />
+                <RangeSetting
+                  label="놓침 허용 횟수"
+                  hint="사람이 겹치거나 잠깐 가려져도 이만큼은 계속 있는 것으로 봅니다."
+                  value={settings.maxMisses}
+                  {...SETTING_LIMITS.maxMisses}
+                  unit="회"
+                  onChange={(value) => updateSetting("maxMisses", value)}
+                />
+                <RangeSetting
                   label="최소 사람 크기"
                   hint="멀리 있는 작은 사람도 인식하려면 낮추세요."
-                  value={Math.round(settings.minimumPersonArea * 1000) / 10}
-                  min={0.5}
-                  max={12}
-                  step={0.5}
+                  value={toPercent(settings.minimumPersonArea)}
+                  min={toPercent(SETTING_LIMITS.minimumPersonArea.min)}
+                  max={toPercent(SETTING_LIMITS.minimumPersonArea.max)}
+                  step={toPercent(SETTING_LIMITS.minimumPersonArea.step)}
                   unit="%"
                   onChange={(value) =>
                     updateSetting("minimumPersonArea", value / 100)
+                  }
+                />
+                <RangeSetting
+                  label="인식 주기"
+                  hint="낮추면 반응이 빨라지고, 높이면 노트북 부하가 줄어듭니다."
+                  value={settings.detectionIntervalMs}
+                  {...SETTING_LIMITS.detectionIntervalMs}
+                  unit="ms"
+                  onChange={(value) =>
+                    updateSetting("detectionIntervalMs", value)
                   }
                 />
               </div>
               <button
                 type="button"
                 className="text-button"
-                onClick={() => setSettings(DEFAULT_SETTINGS)}
+                onClick={() => setSettings(BASE_SETTINGS)}
               >
                 기본값으로 되돌리기
               </button>
             </details>
+          </section>
+
+          <section className="panel-section">
+            <div className="section-heading">
+              <div>
+                <span>03</span>
+                <h2>말씀 순서</h2>
+              </div>
+              <small>{VERSES.length}개</small>
+            </div>
+
+            <div className="order-tabs" role="group" aria-label="순서 방식">
+              <button
+                type="button"
+                className={orderMode === "shuffled" ? "is-active" : ""}
+                onClick={shuffleOrder}
+                data-testid="order-shuffle"
+              >
+                무작위로 섞기
+              </button>
+              <button
+                type="button"
+                className={orderMode === "sequential" ? "is-active" : ""}
+                onClick={resetOrder}
+                data-testid="order-sequential"
+              >
+                성경 순서대로
+              </button>
+            </div>
+            <p className="order-hint">
+              {orderMode === "shuffled"
+                ? "무작위 순서입니다. 다시 누르면 새로 섞이고, 아래에서 직접 옮길 수도 있습니다."
+                : "말씀을 넣은 순서 그대로 재생합니다."}
+            </p>
+
+            <ol className="order-list" data-testid="order-list">
+              {order.map((verseIndex, position) => {
+                const verse = VERSES[verseIndex];
+                if (!verse) return null;
+                const isCurrent = position === engine.orderIndex;
+                return (
+                  <li
+                    key={verse.id}
+                    className={isCurrent ? "is-current" : ""}
+                    aria-current={isCurrent ? "true" : undefined}
+                  >
+                    <b>{String(position + 1).padStart(3, "0")}</b>
+                    <button
+                      type="button"
+                      className="order-jump"
+                      onClick={() => jumpToPosition(position)}
+                      title="이 말씀으로 바로 넘기기"
+                    >
+                      <strong>{verse.reference}</strong>
+                      <small>{verse.text}</small>
+                    </button>
+                    <span className="order-move">
+                      <button
+                        type="button"
+                        onClick={() => moveVerse(position, -1)}
+                        disabled={position === 0}
+                        aria-label={`${verse.reference} 위로`}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveVerse(position, 1)}
+                        disabled={position === order.length - 1}
+                        aria-label={`${verse.reference} 아래로`}
+                      >
+                        ↓
+                      </button>
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
           </section>
 
           <section className="panel-section panel-actions">
@@ -1137,7 +1659,7 @@ export function PresenceArtwork({
               type="button"
               className="button-outline"
               onClick={() =>
-                setEngine((current) => forceNextVerse(current, VERSES.length))
+                setEngine((current) => forceNextVerse(current, order.length))
               }
               data-testid="force-next"
             >

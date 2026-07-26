@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { VERSES } from "../app/artwork.config.ts";
 
 const projectRoot = new URL("../", import.meta.url);
 
@@ -34,9 +35,18 @@ test("운영자 화면을 서버에서 렌더링한다", async () => {
   assert.match(html, /<html lang="ko">/i);
   assert.match(html, /<title>MOMENT/);
   assert.match(html, /머무름이 말씀을 변화시키는 설치 작업/);
-  assert.match(html, /예시 말씀 구절 1/);
-  assert.match(html, /관객용 화면 열기/);
+  assert.match(html, /하나님의 형상대로 사람을 창조하시되/);
+  assert.match(html, /창세기 1:27/);
+  assert.match(html, /세로 화면에 관객용 열기/);
   assert.match(html, /사람 없음/);
+  assert.match(html, /말씀 순서/);
+
+  // 어절마다 나뉘어 시간차 애니메이션을 받을 수 있는 형태여야 합니다.
+  assert.match(html, /<span class="verse-word" style="--word-delay:/);
+  // 첫 화면은 애니메이션 없이 바로 보여야 합니다.
+  assert.doesNotMatch(html, /verse-layer is-entering/);
+  // 미리보기는 실제 전시 화면과 같은 세로 비율입니다.
+  assert.match(html, /stage-wrap is-portrait-preview/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape/);
   assert.doesNotMatch(html, /react-loading-skeleton/);
 });
@@ -51,6 +61,23 @@ test("관객용 경로는 작품 화면만 렌더링한다", async () => {
   assert.doesNotMatch(html, /관객용 화면 열기/);
 });
 
+test("모든 말씀이 화면에 올릴 수 있는 형태다", () => {
+  assert.ok(VERSES.length > 0);
+  // id가 겹치면 전환 애니메이션이 엉키므로 반드시 유일해야 합니다.
+  assert.equal(new Set(VERSES.map((verse) => verse.id)).size, VERSES.length);
+
+  for (const verse of VERSES) {
+    assert.match(verse.id, /^verse-\d{3}$/);
+    assert.ok(verse.text.trim().length > 0, `${verse.id} 본문이 비었습니다`);
+    assert.ok(
+      verse.reference.trim().length > 0,
+      `${verse.id} 출처가 비었습니다`,
+    );
+    // 절 번호(1. 2.)는 본문에서 걷어내고 출처에만 남깁니다.
+    assert.doesNotMatch(verse.text, /(^|\s)\d+\.\s/, `${verse.id}`);
+  }
+});
+
 test("말씀·반응 설정·디자인이 분리되어 있다", async () => {
   const [config, css, component, packageJson] = await Promise.all([
     readFile(new URL("app/artwork.config.ts", projectRoot), "utf8"),
@@ -62,7 +89,11 @@ test("말씀·반응 설정·디자인이 분리되어 있다", async () => {
     readFile(new URL("package.json", projectRoot), "utf8"),
   ]);
 
-  assert.equal((config.match(/id: "example-/g) ?? []).length, 5);
+  assert.equal((config.match(/id: "verse-/g) ?? []).length, 100);
+  assert.equal(
+    (config.match(/id: "verse-/g) ?? []).length,
+    (config.match(/reference: "/g) ?? []).length,
+  );
   assert.match(config, /requiredPresenceSeconds/);
   assert.match(config, /transitionSeconds/);
   assert.match(css, /작품 디자인/);

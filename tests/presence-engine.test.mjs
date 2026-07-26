@@ -5,6 +5,7 @@ import {
   createPresenceEngine,
   forceNextVerse,
   getChargeProgress,
+  isPresenceEngineState,
 } from "../app/lib/presence-engine.ts";
 
 const timing = {
@@ -61,8 +62,8 @@ test("누적 임계점에서 다음 구절로 전환하고 완료 뒤 쉰다", (
   state = advancePresenceEngine(state, true, 1000, timing, 5);
 
   assert.equal(state.phase, "transitioning");
-  assert.equal(state.previousVerseIndex, 0);
-  assert.equal(state.verseIndex, 1);
+  assert.equal(state.previousOrderIndex, 0);
+  assert.equal(state.orderIndex, 1);
   assert.equal(getChargeProgress(state, timing), 1);
 
   state = advancePresenceEngine(state, true, 1000, timing, 5);
@@ -81,6 +82,24 @@ test("수동 넘기기는 마지막 구절에서 첫 구절로 순환한다", ()
   const next = forceNextVerse(state, 5);
 
   assert.equal(next.phase, "transitioning");
-  assert.equal(next.previousVerseIndex, 4);
-  assert.equal(next.verseIndex, 0);
+  assert.equal(next.previousOrderIndex, 4);
+  assert.equal(next.orderIndex, 0);
+});
+
+test("형식이 다른 창에서 온 상태는 받지 않는다", () => {
+  const valid = createPresenceEngine(3);
+  assert.equal(isPresenceEngineState(valid), true);
+
+  // 예전 코드가 보내던 형식(verseIndex)에는 orderIndex가 없습니다.
+  const legacy = { ...valid, verseIndex: 0, previousVerseIndex: 0 };
+  delete legacy.orderIndex;
+  delete legacy.previousOrderIndex;
+  assert.equal(isPresenceEngineState(legacy), false);
+
+  assert.equal(isPresenceEngineState(null), false);
+  assert.equal(isPresenceEngineState("상태"), false);
+  assert.equal(isPresenceEngineState({ ...valid, phase: "무엇" }), false);
+  assert.equal(isPresenceEngineState({ ...valid, chargeMs: Number.NaN }), false);
+  assert.equal(isPresenceEngineState({ ...valid, chargeMs: "0" }), false);
+  assert.equal(isPresenceEngineState({ ...valid, rawPresent: 1 }), false);
 });
