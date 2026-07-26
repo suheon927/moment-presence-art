@@ -277,6 +277,21 @@ tests/                            상태 엔진과 렌더링 검사
 터미널을 완전히 닫았다가 다시 열고 `pnpm --version`을 실행합니다.
 계속 찾지 못하면 위의 `pnpm 설치` 단계를 다시 진행합니다.
 
+### `ERR_PNPM_IGNORED_BUILDS`
+
+이 저장소의 `pnpm-workspace.yaml`에는 작품 실행에 필요한 `esbuild`,
+`sharp`, `unrs-resolver`, `workerd`의 설치 스크립트가 승인되어 있습니다.
+최신 코드를 받은 뒤 다시 설치합니다.
+
+```bash
+git pull
+pnpm install
+pnpm dev
+```
+
+직접 압축을 받아 사용 중이라면 GitHub에서 새 ZIP을 내려받거나,
+`pnpm-workspace.yaml`이 프로젝트 최상위 폴더에 있는지 확인합니다.
+
 ### `http://localhost:3000`이 열리지 않음
 
 - `pnpm dev`가 실행 중인 터미널을 닫지 않았는지 확인합니다.
