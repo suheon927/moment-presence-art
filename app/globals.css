@@ -445,21 +445,50 @@ summary:focus-visible {
   box-shadow: 0 0 0 5px rgba(214, 255, 103, 0.09);
 }
 
+/*
+ * 머무름 표시.
+ *
+ * 막대처럼 딱딱한 가장자리를 두면 눈이 그 경계를 정확히 좇기 때문에
+ * 아주 작은 속도 변화도 계단처럼 보입니다. 배경 트랙까지 있으면 비교할
+ * 기준선이 생겨 더 도드라집니다. 그래서 경계 없는 빛 번짐으로 그립니다.
+ * 관객에게 필요한 것은 정확한 수치가 아니라 "쌓이고 있다"는 느낌이고,
+ * 정확한 값은 운영자 화면에 초 단위로 따로 표시됩니다.
+ */
 .charge-line {
   position: absolute;
   z-index: 3;
   left: 42px;
   right: 42px;
   bottom: 22px;
-  height: 1px;
-  background: rgba(233, 229, 220, 0.08);
+  height: 2px;
+  background: transparent;
 }
 
 .charge-line span {
   display: block;
   width: var(--charge-progress);
   height: 100%;
-  background: rgba(214, 255, 103, 0.55);
+  /*
+   * 가운데에서 좌우로 자라납니다. 기준선을 없앤 마당에 한쪽 끝에
+   * 붙여 두면 빛이 엉뚱한 자리에 떠 있는 것처럼 보입니다.
+   */
+  margin: 0 auto;
+  /*
+   * 가운데는 고르게 밝고 양 끝만 사라집니다. 가운데까지 옅어지게 하면
+   * 폭이 늘어도 밝은 부분의 크기가 비슷해서 길이가 진행도로 읽히지
+   * 않습니다. 끝이 흐린 덕분에 추적할 경계는 여전히 없습니다.
+   */
+  background: linear-gradient(
+    90deg,
+    rgba(214, 255, 103, 0) 0%,
+    rgba(214, 255, 103, 0.8) 22%,
+    rgba(214, 255, 103, 0.8) 78%,
+    rgba(214, 255, 103, 0) 100%
+  );
+  /* 번짐 정도. 아래 숨쉬기 애니메이션도 이 값을 함께 써야 하므로
+     변수로 둡니다. filter를 따로 지정하면 서로 덮어씁니다. */
+  --charge-blur: 1.5px;
+  filter: blur(var(--charge-blur));
   /*
    * 폭은 컴포넌트가 매 프레임 직접 씁니다(PresenceArtwork.tsx의 게이지
    * 보간). CSS transition을 함께 걸면 값이 바뀔 때마다 애니메이션이
@@ -483,20 +512,25 @@ summary:focus-visible {
     bottom: auto;
     left: 50%;
     right: auto;
-    width: 42%;
-    max-width: 380px;
-    height: 3px;
+    width: 52%;
+    max-width: 460px;
+    height: 9px;
     transform: translateX(-50%);
-    border-radius: 999px;
-    background: rgba(233, 229, 220, 0.12);
+    /* 기준선을 두지 않습니다. 남은 길이가 보이면 눈이 그것과 비교하며
+       채워지는 속도를 재게 됩니다. */
+    background: transparent;
   }
 
   .charge-line span {
-    border-radius: 999px;
-    background: var(--accent);
-    box-shadow:
-      0 0 10px rgba(214, 255, 103, 0.55),
-      0 0 26px rgba(214, 255, 103, 0.25);
+    background: linear-gradient(
+      90deg,
+      rgba(214, 255, 103, 0) 0%,
+      rgba(226, 255, 140, 0.95) 18%,
+      rgba(226, 255, 140, 0.95) 82%,
+      rgba(214, 255, 103, 0) 100%
+    );
+    /* 멀리서도 보이도록 번지게 합니다. 번짐이 클수록 계단이 묻힙니다. */
+    --charge-blur: 4px;
   }
 
   /* 차오르는 동안에만 은은하게 숨쉬어, 멈춘 상태와 구분됩니다. */
@@ -582,10 +616,10 @@ summary:focus-visible {
 @keyframes charge-breathe {
   0%,
   100% {
-    filter: brightness(1);
+    filter: blur(var(--charge-blur)) brightness(1);
   }
   50% {
-    filter: brightness(1.35);
+    filter: blur(var(--charge-blur)) brightness(1.45);
   }
 }
 
