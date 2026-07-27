@@ -21,12 +21,18 @@ export const SETTING_LIMITS: Record<keyof ArtworkSettings, SettingLimit> = {
   cooldownSeconds: { min: 0, max: 180, step: 5 },
   absenceGraceSeconds: { min: 0, max: 10, step: 0.5 },
   absenceDecayRate: { min: 0, max: 1, step: 0.05 },
-  detectionConfidence: { min: 0.3, max: 0.9, step: 0.01 },
-  minimumPersonArea: { min: 0.005, max: 0.12, step: 0.001 },
+  detectionConfidence: { min: 0.2, max: 0.9, step: 0.01 },
+  minimumPersonArea: { min: 0.002, max: 0.12, step: 0.001 },
   detectionIntervalMs: { min: 80, max: 1000, step: 20 },
-  holdConfidence: { min: 0.2, max: 0.8, step: 0.01 },
+  holdConfidence: { min: 0.15, max: 0.8, step: 0.01 },
   confirmHits: { min: 1, max: 12, step: 1 },
   maxMisses: { min: 0, max: 20, step: 1 },
+  settleFrames: { min: 1, max: 20, step: 1 },
+  settleRadius: { min: 0.02, max: 0.5, step: 0.01 },
+  maximumPersonArea: { min: 0.1, max: 1, step: 0.05 },
+  maxVersesPerVisit: { min: 0, max: 30, step: 1 },
+  backgroundDiffThreshold: { min: 4, max: 70, step: 1 },
+  backgroundOccupiedPercent: { min: 0, max: 30, step: 0.5 },
 };
 
 const SETTING_KEYS = Object.keys(SETTING_LIMITS) as (keyof ArtworkSettings)[];
@@ -87,4 +93,5 @@ export const toTiming = (settings: ArtworkSettings): PresenceTiming => ({
   cooldownMs: settings.cooldownSeconds * 1000,
   absenceGraceMs: settings.absenceGraceSeconds * 1000,
   absenceDecayRate: settings.absenceDecayRate,
+  maxVersesPerVisit: settings.maxVersesPerVisit,
 });

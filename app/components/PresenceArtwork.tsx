@@ -35,14 +35,18 @@ import {
 } from "../lib/settings";
 import {
   BrowserPersonDetector,
+  type DetectorDelegate,
   type PersonBox,
 } from "../lib/person-detector";
 import {
   advanceTracker,
+  countMovingTracks,
   countPendingTracks,
   createTrackerState,
   getConfirmedPeople,
+  getSettledPeople,
   toTrackerConfig,
+  type TrackerDiagnostics,
 } from "../lib/person-tracker";
 import {
   createSequentialOrder,
@@ -52,6 +56,47 @@ import {
   normalizeOrder,
   type VerseOrderMode,
 } from "../lib/verse-order";
+import {
+  splitWords,
+  wordSchedule,
+  type VerseRole,
+} from "../lib/verse-motion";
+import { approach } from "../lib/smoothing";
+import {
+  advanceBackground,
+  createBackgroundState,
+  isBackgroundReady,
+  resolvePresence,
+  toBackgroundConfig,
+} from "../lib/background-monitor";
+import {
+  cameraFailureNote,
+  cameraLostNote,
+  detectionFailureNote,
+  detectorBrokenNote,
+  modelFailureNote,
+  noDetectionYetNote,
+  videoFailureNote,
+  type FailureNote,
+} from "../lib/failure-notes";
+
+/**
+ * 머무름 게이지가 목표값을 따라가는 속도입니다. 남은 거리의 절반을
+ * 좁히는 데 걸리는 시간이며, 짧게 할수록 즉각적이지만 계단이 드러나고
+ * 길게 할수록 부드럽지만 뒤처집니다.
+ */
+const CHARGE_HALF_LIFE_MS = 260;
+
+/**
+ * 배경 차분을 계산할 때 쓰는 화면 크기입니다. 작게 줄이면 계산이 가볍고,
+ * 픽셀 하나가 여러 픽셀의 평균이 되어 잡티에도 강해집니다.
+ */
+const BACKGROUND_SAMPLE_WIDTH = 96;
+const BACKGROUND_SAMPLE_HEIGHT = 72;
+
+/** 카메라가 끊겼을 때 자동으로 다시 연결해 볼 횟수와 간격 */
+const CAMERA_RETRY_LIMIT = 10;
+const CAMERA_RETRY_DELAY_MS = 4000;
 
 type InputMode = "manual" | "video" | "camera";
 type ModelStatus = "idle" | "loading" | "ready" | "error";
@@ -78,62 +123,11 @@ const PHASE_LABEL: Record<PresencePhase, string> = {
   gathering: "머무름을 쌓는 중",
   transitioning: "말씀이 바뀌는 중",
   cooldown: "잠시 쉬는 중",
+  resting: "같은 관객 · 기다림",
 };
 
 // 비율(0.018)과 제어판 표시(1.8%) 사이를 오갈 때 소수점 오차를 남기지 않습니다.
 const toPercent = (ratio: number) => Math.round(ratio * 1000) / 10;
-
-// 말씀은 어절 하나씩 순서대로 나타나고 사라집니다. 전환 시간을 세 구간으로
-// 나눠, 이전 말씀이 다 빠져나간 뒤에 다음 말씀이 들어오게 합니다.
-//
-//   0%          35%        40%                     100%
-//   ├ 이전 어절 빠짐 ┤ (쉼) ├ 다음 어절 등장 ─────────┤
-const VERSE_LEAVE_WINDOW = 0.35;
-const VERSE_ENTER_START = 0.4;
-
-// 어절 하나가 나타나거나 사라지는 데 걸리는 시간
-const VERSE_WORD_IN_MS = 620;
-const VERSE_WORD_OUT_MS = 440;
-
-// 어절 사이 시간차의 상한. 짧은 구절이 늘어지지 않게 막습니다.
-const VERSE_STAGGER_IN_MS = 190;
-const VERSE_STAGGER_OUT_MS = 70;
-
-type VerseRole = "entering" | "leaving";
-
-/**
- * 어절 수와 전환 시간에 맞춰 시간차를 정합니다. 구절이 길면 시간차를
- * 좁혀, 주어진 구간 안에서 마지막 어절까지 반드시 나타나게 합니다.
- */
-function wordTiming(wordCount: number, transitionMs: number, role: VerseRole) {
-  const gaps = Math.max(1, wordCount - 1);
-
-  if (role === "leaving") {
-    const window = Math.max(
-      VERSE_WORD_OUT_MS,
-      transitionMs * VERSE_LEAVE_WINDOW,
-    );
-    return {
-      offsetMs: 0,
-      durationMs: VERSE_WORD_OUT_MS,
-      staggerMs: Math.max(
-        0,
-        Math.min(VERSE_STAGGER_OUT_MS, (window - VERSE_WORD_OUT_MS) / gaps),
-      ),
-    };
-  }
-
-  const offsetMs = transitionMs * VERSE_ENTER_START;
-  const window = Math.max(VERSE_WORD_IN_MS, transitionMs - offsetMs);
-  return {
-    offsetMs,
-    durationMs: VERSE_WORD_IN_MS,
-    staggerMs: Math.max(
-      0,
-      Math.min(VERSE_STAGGER_IN_MS, (window - VERSE_WORD_IN_MS) / gaps),
-    ),
-  };
-}
 
 // 긴 구절이 화면을 넘치지 않도록 글자 크기를 줄입니다. 글자 수의
 // 제곱근에 반비례시키면 구절 길이가 달라도 글 덩어리의 높이가
@@ -180,47 +174,41 @@ function VerseLayer({
   const [entrance] = useState(animate);
   const [lockedTransitionMs] = useState(transitionMs);
 
-  const words = useMemo(
-    () => verse.text.split(/\s+/).filter(Boolean),
-    [verse.text],
+  const words = useMemo(() => splitWords(verse.text), [verse.text]);
+  // 마지막 칸은 구절 출처 자리입니다.
+  const steps = useMemo(
+    () => wordSchedule(words, verse.reference, lockedTransitionMs, role),
+    [words, verse.reference, lockedTransitionMs, role],
   );
-  // 출처도 마지막 한 칸을 차지하므로 함께 세어야 전환 시간 안에 끝납니다.
-  const timing = wordTiming(words.length + 1, lockedTransitionMs, role);
   const moving = role === "leaving" || entrance;
 
-  const delayFor = (index: number) =>
-    `${Math.round(timing.offsetMs + index * timing.staggerMs)}ms`;
+  const stepStyle = (index: number): CSSProperties => {
+    const step = steps[index];
+    return {
+      "--word-delay": `${step.delayMs}ms`,
+      "--word-duration": `${step.durationMs}ms`,
+    } as CSSProperties;
+  };
 
   return (
     <article
       className={`verse-layer ${
         moving ? (role === "leaving" ? "is-leaving" : "is-entering") : ""
       }`}
-      style={
-        {
-          "--verse-scale": verseScale(verse.text),
-          "--word-duration": `${timing.durationMs}ms`,
-        } as CSSProperties
-      }
+      style={{ "--verse-scale": verseScale(verse.text) } as CSSProperties}
       aria-hidden={role === "leaving" ? "true" : undefined}
     >
       <p>
         {words.map((word, index) => (
           <Fragment key={`${index}-${word}`}>
             {index > 0 ? " " : null}
-            <span
-              className="verse-word"
-              style={{ "--word-delay": delayFor(index) } as CSSProperties}
-            >
+            <span className="verse-word" style={stepStyle(index)}>
               {word}
             </span>
           </Fragment>
         ))}
       </p>
-      <span
-        className="verse-reference"
-        style={{ "--word-delay": delayFor(words.length) } as CSSProperties}
-      >
+      <span className="verse-reference" style={stepStyle(words.length)}>
         {verse.reference}
       </span>
     </article>
@@ -258,6 +246,47 @@ function ArtworkStage({
 
   const total = Math.max(1, order.length);
   const pad = String(total).length;
+
+  // 게이지는 매 프레임 직접 그립니다.
+  //
+  // 머무름 값은 0.1초마다 갱신되고 AI가 사람을 놓치면 잠깐 멈춥니다.
+  // 그 값을 CSS transition에 맡기면 값이 바뀔 때마다 애니메이션이 처음부터
+  // 다시 시작해 빨라졌다 느려졌다를 반복합니다. 대신 화면 주사율에 맞춰
+  // 목표값으로 조금씩 다가가면 흐름이 끊기지 않습니다.
+  const chargeFillRef = useRef<HTMLSpanElement>(null);
+  const chargeTargetRef = useRef(chargeProgress);
+
+  useEffect(() => {
+    chargeTargetRef.current = chargeProgress;
+  }, [chargeProgress]);
+
+  useEffect(() => {
+    let frame = 0;
+    let last = performance.now();
+    let shown = chargeTargetRef.current;
+
+    const paint = (now: number) => {
+      // 탭이 잠들었다 깨어나면 간격이 매우 커지므로 잘라냅니다.
+      const delta = Math.min(200, now - last);
+      last = now;
+
+      const next = approach(
+        shown,
+        chargeTargetRef.current,
+        delta,
+        CHARGE_HALF_LIFE_MS,
+      );
+      if (next !== shown) {
+        shown = next;
+        const element = chargeFillRef.current;
+        if (element) element.style.width = `${(shown * 100).toFixed(2)}%`;
+      }
+      frame = requestAnimationFrame(paint);
+    };
+
+    frame = requestAnimationFrame(paint);
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
   return (
     <section
@@ -304,7 +333,7 @@ function ArtworkStage({
         </span>
       </div>
       <div className="charge-line" aria-hidden="true">
-        <span />
+        <span ref={chargeFillRef} />
       </div>
     </section>
   );
@@ -366,7 +395,7 @@ export function PresenceArtwork({
   const [people, setPeople] = useState<PersonBox[]>([]);
   const [modelStatus, setModelStatus] = useState<ModelStatus>("idle");
   const [mediaReady, setMediaReady] = useState(false);
-  const [mediaError, setMediaError] = useState("");
+  const [failure, setFailure] = useState<FailureNote | null>(null);
   const [operationNotice, setOperationNotice] = useState("");
   const [cameraDevices, setCameraDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedCamera, setSelectedCamera] = useState("");
@@ -374,6 +403,21 @@ export function PresenceArtwork({
   const [videoAspect, setVideoAspect] = useState(16 / 9);
   const [showDisplayPrompt, setShowDisplayPrompt] = useState(displayOnly);
   const [pendingTracks, setPendingTracks] = useState(0);
+  const [movingTracks, setMovingTracks] = useState(0);
+  const [background, setBackground] = useState({
+    coverage: 0,
+    occupied: false,
+    relearning: false,
+    ready: false,
+  });
+  // 전시 시작 전에 등록해 두는 "사람이 아닌 것들"의 자리
+  const [ignoreZones, setIgnoreZones] = useState<PersonBox[]>([]);
+  const [diagnostics, setDiagnostics] = useState<TrackerDiagnostics | null>(
+    null,
+  );
+  const [activeDelegate, setActiveDelegate] = useState<DetectorDelegate | null>(
+    null,
+  );
   // 서버와 첫 화면이 같아야 하므로 순서대로 시작한 뒤, 화면이 뜬 다음
   // 저장된 순서를 불러오거나 무작위로 섞습니다.
   const [order, setOrder] = useState<number[]>(() =>
@@ -397,6 +441,12 @@ export function PresenceArtwork({
   const orderRef = useRef(order);
   const orderLoadedRef = useRef(false);
   const displayWindowRef = useRef<Window | null>(null);
+  const cameraRetryRef = useRef({ attempt: 0, timer: 0 });
+  const ignoreZonesRef = useRef<PersonBox[]>([]);
+  const backgroundRef = useRef(createBackgroundState());
+  const backgroundHeldRef = useRef(false);
+  const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const startCameraRef = useRef<((deviceId?: string) => void) | null>(null);
 
   const timing = useMemo(() => toTiming(settings), [settings]);
   const chargeProgress = getChargeProgress(engine, timing);
@@ -426,6 +476,40 @@ export function PresenceArtwork({
   useEffect(() => {
     latestStateMessageRef.current = { type: "state", engine, rawPresent };
   }, [engine, rawPresent]);
+
+  useEffect(() => {
+    ignoreZonesRef.current = ignoreZones;
+    if (!displayOnly) {
+      window.localStorage.setItem(
+        ARTWORK_META.ignoreZoneStorageKey,
+        JSON.stringify(ignoreZones),
+      );
+    }
+  }, [displayOnly, ignoreZones]);
+
+  useEffect(() => {
+    if (displayOnly) return;
+    const stored = window.localStorage.getItem(
+      ARTWORK_META.ignoreZoneStorageKey,
+    );
+    if (!stored) return;
+    try {
+      const parsed: unknown = JSON.parse(stored);
+      if (!Array.isArray(parsed)) return;
+      const zones = parsed.filter(
+        (zone): zone is PersonBox =>
+          typeof zone === "object" &&
+          zone !== null &&
+          ["x", "y", "width", "height"].every(
+            (key) => typeof (zone as Record<string, unknown>)[key] === "number",
+          ),
+      );
+      const timer = window.setTimeout(() => setIgnoreZones(zones), 0);
+      return () => window.clearTimeout(timer);
+    } catch {
+      window.localStorage.removeItem(ARTWORK_META.ignoreZoneStorageKey);
+    }
+  }, [displayOnly]);
 
   useEffect(() => {
     orderRef.current = order;
@@ -617,6 +701,7 @@ export function PresenceArtwork({
     trackerRef.current = createTrackerState();
     setPeople([]);
     setPendingTracks(0);
+    setMovingTracks(0);
     updateRawPresence(false);
   }, [updateRawPresence]);
 
@@ -630,12 +715,49 @@ export function PresenceArtwork({
     [],
   );
 
+  /**
+   * 영상을 작게 줄여 흑백 밝기 배열로 뽑습니다. 96×72면 7천 픽셀도
+   * 안 되므로 계산 부담이 거의 없습니다.
+   */
+  const sampleGrayscale = useCallback(
+    (video: HTMLVideoElement): Uint8Array | null => {
+      if (!video.videoWidth || !video.videoHeight) return null;
+
+      let canvas = sampleCanvasRef.current;
+      if (!canvas) {
+        canvas = document.createElement("canvas");
+        canvas.width = BACKGROUND_SAMPLE_WIDTH;
+        canvas.height = BACKGROUND_SAMPLE_HEIGHT;
+        sampleCanvasRef.current = canvas;
+      }
+
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return null;
+
+      try {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const gray = new Uint8Array(canvas.width * canvas.height);
+        for (let i = 0, p = 0; i < gray.length; i += 1, p += 4) {
+          // 사람 눈이 느끼는 밝기에 맞춘 가중 평균입니다.
+          gray[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
+        }
+        return gray;
+      } catch {
+        // 다른 출처의 영상은 픽셀을 읽을 수 없습니다. 그때는 배경 차분
+        // 없이 AI 판단만으로 계속 작동합니다.
+        return null;
+      }
+    },
+    [],
+  );
+
   const ensureDetector = useCallback(async () => {
     if (detectorRef.current) return;
     if (detectorPromiseRef.current) return detectorPromiseRef.current;
 
     setModelStatus("loading");
-    setMediaError("");
+    setFailure(null);
     const detector = new BrowserPersonDetector();
     detectorPromiseRef.current = detector
       .load()
@@ -646,6 +768,7 @@ export function PresenceArtwork({
       .catch((error: unknown) => {
         detector.close();
         setModelStatus("error");
+        setFailure(modelFailureNote(error));
         throw error;
       })
       .finally(() => {
@@ -667,6 +790,10 @@ export function PresenceArtwork({
 
     let lastDetectionAt = 0;
     let lastVideoTime = -1;
+    // 감지가 한 번이라도 성공했는지. 한 번도 못 했다면 모델이 사람을
+    // 놓치는 게 아니라 인식 자체가 돌지 않는 것이므로 다르게 안내합니다.
+    let everSucceeded = false;
+    const startedAt = performance.now();
 
     const detect = () => {
       const now = performance.now();
@@ -689,23 +816,54 @@ export function PresenceArtwork({
           trackerRef.current = advanceTracker(
             trackerRef.current,
             detector.detect(video, now),
-            toTrackerConfig(currentSettings),
+            toTrackerConfig(currentSettings, ignoreZonesRef.current),
           );
-          const confirmed = getConfirmedPeople(trackerRef.current);
-          setPeople(confirmed);
+          setPeople(getConfirmedPeople(trackerRef.current));
           setPendingTracks(countPendingTracks(trackerRef.current));
-          updateRawPresence(confirmed.length > 0);
+          setMovingTracks(countMovingTracks(trackerRef.current));
+          setDiagnostics(trackerRef.current.diagnostics);
+          setActiveDelegate(detector.activeDelegate);
+          everSucceeded = true;
+
+          // 고정된 카메라의 빈 화면과 비교해, 그 자리에 무언가 남아
+          // 있는지도 함께 봅니다. AI가 가만히 서 있는 사람을 놓치는
+          // 순간에도 머무름이 끊기지 않게 하는 신호입니다.
+          const gray = sampleGrayscale(video);
+          if (gray) {
+            backgroundRef.current = advanceBackground(
+              backgroundRef.current,
+              gray,
+              toBackgroundConfig(currentSettings),
+            );
+            const bg = backgroundRef.current;
+            setBackground({
+              coverage: bg.coverage,
+              occupied: bg.occupied,
+              relearning: bg.relearning,
+              ready: isBackgroundReady(bg),
+            });
+          }
+
+          // 말씀을 넘기는 판단은 "한자리에 머문 사람"만 씁니다. 지나가거나
+          // 뛰어다니는 사람은 박스로는 보이지만 머무름을 쌓지 않습니다.
+          const settled = getSettledPeople(trackerRef.current);
+          const resolved = resolvePresence(
+            backgroundHeldRef.current,
+            settled.length,
+            backgroundRef.current.occupied,
+          );
+          backgroundHeldRef.current = resolved.held;
+          updateRawPresence(resolved.present);
           // 일시적인 오류로 남은 안내문은 정상 감지가 돌아오면 지웁니다.
-          setMediaError((current) => (current ? "" : current));
+          setFailure((current) => (current ? null : current));
         } catch (error) {
           trackerRef.current = createTrackerState();
           setPeople([]);
           setPendingTracks(0);
+          setMovingTracks(0);
           updateRawPresence(false);
-          setMediaError(
-            error instanceof Error
-              ? `사람 인식 중 오류: ${error.message}`
-              : "사람 인식 중 오류가 발생했습니다.",
+          setFailure(
+            detectionFailureNote(error, detector.activeDelegate),
           );
         }
       } else if (
@@ -719,28 +877,40 @@ export function PresenceArtwork({
         trackerRef.current = createTrackerState();
         setPeople([]);
         setPendingTracks(0);
+        setMovingTracks(0);
         updateRawPresence(false);
+      }
+
+      // 스스로 고칠 수 없는 상태가 되면 그렇게 알립니다. 이 확인이 없으면
+      // 화면이 "복구 중"에서 영원히 멈춥니다.
+      if (detector?.health === "broken") {
+        setFailure(detectorBrokenNote());
+      } else if (!everSucceeded && now - startedAt > 6000) {
+        setFailure((current) => current ?? noDetectionYetNote());
       }
     };
 
     const timer = window.setInterval(detect, 100);
     return () => {
       window.clearInterval(timer);
-      // 입력을 바꾸면 이전 화면에서 쌓은 추적 기록을 버립니다.
+      // 입력을 바꾸면 이전 화면에서 쌓은 추적 기록과 배경을 버립니다.
       trackerRef.current = createTrackerState();
+      backgroundRef.current = createBackgroundState();
+      backgroundHeldRef.current = false;
     };
   }, [
     displayOnly,
     inputMode,
     mediaReady,
     modelStatus,
+    sampleGrayscale,
     updateRawPresence,
   ]);
 
   const selectManualMode = useCallback(() => {
     stopMedia();
     setInputMode("manual");
-    setMediaError("");
+    setFailure(null);
     updateRawPresence(manualPresent);
   }, [manualPresent, stopMedia, updateRawPresence]);
 
@@ -778,7 +948,7 @@ export function PresenceArtwork({
       const operationId = mediaOperationRef.current;
       setInputMode("video");
       setVideoName(file.name);
-      setMediaError("");
+      setFailure(null);
 
       let objectUrl = "";
       try {
@@ -821,11 +991,7 @@ export function PresenceArtwork({
           video.load();
         }
         setMediaReady(false);
-        setMediaError(
-          error instanceof Error
-            ? error.message
-            : "영상 파일을 열지 못했습니다.",
-        );
+        setFailure(videoFailureNote(error));
       } finally {
         input.value = "";
       }
@@ -833,12 +999,31 @@ export function PresenceArtwork({
     [ensureDetector, stopMedia],
   );
 
+  /**
+   * 무인 운영 중 카메라가 빠지거나 잠들면 사람이 와서 누를 수 없습니다.
+   * 그래서 일정 간격으로 스스로 다시 연결해 봅니다.
+   */
+  const scheduleCameraRetry = useCallback((deviceId?: string) => {
+    const state = cameraRetryRef.current;
+    state.attempt += 1;
+    setMediaReady(false);
+    setPeople([]);
+    updateRawPresence(false);
+    setFailure(cameraLostNote(state.attempt, CAMERA_RETRY_LIMIT));
+
+    if (state.attempt > CAMERA_RETRY_LIMIT) return;
+    window.clearTimeout(state.timer);
+    state.timer = window.setTimeout(() => {
+      startCameraRef.current?.(deviceId);
+    }, CAMERA_RETRY_DELAY_MS);
+  }, [updateRawPresence]);
+
   const startCamera = useCallback(
     async (deviceId?: string) => {
       stopMedia();
       const operationId = mediaOperationRef.current;
       setInputMode("camera");
-      setMediaError("");
+      setFailure(null);
 
       let ownedStream: MediaStream | null = null;
       const releaseOwnedStream = () => {
@@ -891,9 +1076,7 @@ export function PresenceArtwork({
             if (operationId !== mediaOperationRef.current) return;
             clearStalePresence();
             setMediaReady(false);
-            setMediaError(
-              "카메라 연결이 끊어졌습니다. 장치를 확인한 뒤 다시 연결해주세요.",
-            );
+            scheduleCameraRetry(deviceId);
           };
           track.addEventListener("ended", handleTrackEnded);
           track.addEventListener("mute", clearStalePresence);
@@ -929,9 +1112,13 @@ export function PresenceArtwork({
           releaseOwnedStream();
           return;
         }
-        const activeDeviceId =
-          ownedStream.getVideoTracks()[0]?.getSettings().deviceId;
+        const activeDeviceId = ownedStream
+          .getVideoTracks()[0]
+          ?.getSettings().deviceId;
         if (activeDeviceId) setSelectedCamera(activeDeviceId);
+        // 연결에 성공했으니 자동 재연결 기록을 지웁니다.
+        window.clearTimeout(cameraRetryRef.current.timer);
+        cameraRetryRef.current.attempt = 0;
       } catch (error) {
         if (operationId !== mediaOperationRef.current) {
           releaseOwnedStream();
@@ -941,16 +1128,24 @@ export function PresenceArtwork({
         setMediaReady(false);
         setPeople([]);
         updateRawPresence(false);
-        setMediaError(
-          error instanceof DOMException && error.name === "NotAllowedError"
-            ? "카메라 권한이 필요합니다. 브라우저에서 허용한 뒤 다시 연결해주세요."
-            : error instanceof Error
-              ? error.message
-              : "카메라를 연결하지 못했습니다.",
-        );
+        setFailure(cameraFailureNote(error));
       }
     },
-    [ensureDetector, stopMedia, updateRawPresence],
+    [ensureDetector, scheduleCameraRetry, stopMedia, updateRawPresence],
+  );
+
+  // 자동 재연결이 최신 startCamera를 부를 수 있게 연결해 둡니다.
+  useEffect(() => {
+    startCameraRef.current = (deviceId) => {
+      void startCamera(deviceId);
+    };
+  }, [startCamera]);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(cameraRetryRef.current.timer);
+    },
+    [],
   );
 
   const updateSetting = (key: keyof ArtworkSettings, value: number) => {
@@ -1029,8 +1224,12 @@ export function PresenceArtwork({
     displayUrl.searchParams.set("display", "1");
 
     let placement = "popup=yes,width=1280,height=800";
-    let target: { left: number; top: number; width: number; height: number } | null =
-      null;
+    let target: {
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    } | null = null;
     let notice = "";
 
     type ScreenDetailed = {
@@ -1193,7 +1392,11 @@ export function PresenceArtwork({
           <p>{ARTWORK_META.subtitle}</p>
         </div>
         <div className="header-actions">
-          <button className="button-quiet" type="button" onClick={enterFullscreen}>
+          <button
+            className="button-quiet"
+            type="button"
+            onClick={enterFullscreen}
+          >
             미리보기 전체 화면
           </button>
           <button
@@ -1231,7 +1434,10 @@ export function PresenceArtwork({
           </div>
 
           <div className="preview-status" aria-live="polite">
-            <div className={`phase-dot phase-${engine.phase}`} aria-hidden="true" />
+            <div
+              className={`phase-dot phase-${engine.phase}`}
+              aria-hidden="true"
+            />
             <div>
               <span>현재 상태</span>
               <b>{PHASE_LABEL[engine.phase]}</b>
@@ -1309,11 +1515,11 @@ export function PresenceArtwork({
                   setPeople([]);
                   updateRawPresence(false);
                   setMediaReady(false);
-                  setMediaError(
-                    inputMode === "camera"
-                      ? "카메라 영상을 읽지 못했습니다. 다시 연결해주세요."
-                      : "선택한 영상을 재생하지 못했습니다.",
-                  );
+                  if (inputMode === "camera") {
+                    scheduleCameraRetry(selectedCamera || undefined);
+                  } else {
+                    setFailure(videoFailureNote(null));
+                  }
                 }}
               />
 
@@ -1389,7 +1595,125 @@ export function PresenceArtwork({
               </label>
             )}
 
-            {mediaError && <p className="inline-error">{mediaError}</p>}
+            {failure && (
+              <div
+                className={`failure-note ${failure.recovering ? "is-recovering" : ""}`}
+                role="alert"
+              >
+                <strong>{failure.title}</strong>
+                <p>{failure.action}</p>
+                {failure.detail && (
+                  <details>
+                    <summary>기술 정보</summary>
+                    <code>{failure.detail}</code>
+                  </details>
+                )}
+              </div>
+            )}
+
+            {inputMode !== "manual" && diagnostics && (
+              <div className="detection-diagnostics" aria-live="polite">
+                <p>
+                  <b>AI가 찾은 후보</b>
+                  <span>{diagnostics.rawCount}개</span>
+                </p>
+                <p>
+                  <b>가장 높은 확률</b>
+                  <span>
+                    {diagnostics.bestScore > 0
+                      ? diagnostics.bestScore.toFixed(2)
+                      : "—"}
+                  </span>
+                </p>
+                <p>
+                  <b>확률 미달로 제외</b>
+                  <span>{diagnostics.rejectedByScore}개</span>
+                </p>
+                <p>
+                  <b>크기 미달로 제외</b>
+                  <span>{diagnostics.rejectedByArea}개</span>
+                </p>
+                <p>
+                  <b>너무 커서 제외</b>
+                  <span>{diagnostics.rejectedByOversize}개</span>
+                </p>
+                <p>
+                  <b>모양 때문에 제외</b>
+                  <span>{diagnostics.rejectedByShape}개</span>
+                </p>
+                <p>
+                  <b>무시하도록 등록해 제외</b>
+                  <span>{diagnostics.rejectedByIgnoreZone}개</span>
+                </p>
+                <p>
+                  <b>배경과 다른 부분</b>
+                  <span>
+                    {settings.backgroundOccupiedPercent === 0
+                      ? "사용 안 함"
+                      : !background.ready
+                        ? "배우는 중"
+                        : background.relearning
+                          ? "조명 변화"
+                          : `${(background.coverage * 100).toFixed(1)}%${
+                              background.occupied ? " · 자리 참" : ""
+                            }`}
+                  </span>
+                </p>
+                <small>
+                  {diagnostics.rawCount === 0
+                    ? "AI가 사람을 아예 찾지 못하고 있습니다. 카메라에 상반신이나 전신이 보이게 하세요. 얼굴만 화면을 가득 채우면 사람으로 잡히지 않습니다."
+                    : diagnostics.rejectedByScore > 0
+                      ? `찾기는 했지만 확률이 낮아 제외됩니다. 인식 신뢰도를 ${Math.max(
+                          0.2,
+                          Math.floor(diagnostics.bestScore * 100 - 5) / 100,
+                        ).toFixed(2)} 아래로 낮춰보세요.`
+                      : diagnostics.rejectedByOversize > 0
+                      ? "화면을 거의 덮는 크기라 제외됩니다. 카메라가 가려졌거나 너무 가깝습니다."
+                      : diagnostics.rejectedByArea > 0
+                        ? "찾기는 했지만 너무 작아 제외됩니다. 최소 사람 크기를 낮추세요."
+                        : diagnostics.rejectedByIgnoreZone > 0
+                          ? "무시하도록 등록한 자리입니다. 사람이 그 앞에 서면 다시 인식됩니다."
+                          : diagnostics.rejectedByShape > 0
+                            ? "찾기는 했지만 사람 모양이 아니라고 판단했습니다."
+                            : "정상적으로 사람을 추적하고 있습니다."}
+                </small>
+                <div className="ignore-zone-actions">
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => setIgnoreZones(people)}
+                    disabled={people.length === 0}
+                  >
+                    지금 잡힌 {people.length}개를 사람 아님으로 등록
+                  </button>
+                  {ignoreZones.length > 0 && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => setIgnoreZones([])}
+                    >
+                      등록 {ignoreZones.length}개 지우기
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      backgroundRef.current = createBackgroundState();
+                      backgroundHeldRef.current = false;
+                      setBackground({
+                        coverage: 0,
+                        occupied: false,
+                        relearning: false,
+                        ready: false,
+                      });
+                    }}
+                  >
+                    지금 화면을 빈 배경으로 기억
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="detection-summary">
               <span>
@@ -1397,6 +1721,8 @@ export function PresenceArtwork({
                 {inputMode === "manual"
                   ? `수동 입력 · ${manualPresent ? "있음" : "없음"}`
                   : `사람 ${peopleCount}명${
+                      movingTracks > 0 ? ` · 지나가는 중 ${movingTracks}` : ""
+                    }${
                       pendingTracks > 0 ? ` · 확인 중 ${pendingTracks}` : ""
                     }`}
               </span>
@@ -1405,7 +1731,7 @@ export function PresenceArtwork({
                   ? "AI 미사용"
                   : `AI ${
                       modelStatus === "ready"
-                        ? "준비됨"
+                        ? `준비됨${activeDelegate ? ` · ${activeDelegate}` : ""}`
                         : modelStatus === "loading"
                           ? "불러오는 중"
                           : modelStatus === "error"
@@ -1469,7 +1795,9 @@ export function PresenceArtwork({
                   value={settings.transitionSeconds}
                   {...SETTING_LIMITS.transitionSeconds}
                   unit="초"
-                  onChange={(value) => updateSetting("transitionSeconds", value)}
+                  onChange={(value) =>
+                    updateSetting("transitionSeconds", value)
+                  }
                 />
                 <RangeSetting
                   label="쉬는 시간"
@@ -1532,6 +1860,31 @@ export function PresenceArtwork({
                   onChange={(value) => updateSetting("maxMisses", value)}
                 />
                 <RangeSetting
+                  label="머무름 판정 횟수"
+                  hint={`이만큼(약 ${(
+                    (settings.settleFrames * settings.detectionIntervalMs) /
+                    1000
+                  ).toFixed(
+                    1,
+                  )}초) 한자리에 있어야 머무름으로 봅니다. 지나가는 사람과 뛰어다니는 아이를 걸러냅니다.`}
+                  value={settings.settleFrames}
+                  {...SETTING_LIMITS.settleFrames}
+                  unit="회"
+                  onChange={(value) => updateSetting("settleFrames", value)}
+                />
+                <RangeSetting
+                  label="머무름 허용 반경"
+                  hint="이 범위 안에서만 움직이면 머무르는 것으로 봅니다. 낮추면 거의 멈춰 서야 반응합니다."
+                  value={toPercent(settings.settleRadius)}
+                  min={toPercent(SETTING_LIMITS.settleRadius.min)}
+                  max={toPercent(SETTING_LIMITS.settleRadius.max)}
+                  step={toPercent(SETTING_LIMITS.settleRadius.step)}
+                  unit="%"
+                  onChange={(value) =>
+                    updateSetting("settleRadius", value / 100)
+                  }
+                />
+                <RangeSetting
                   label="최소 사람 크기"
                   hint="멀리 있는 작은 사람도 인식하려면 낮추세요."
                   value={toPercent(settings.minimumPersonArea)}
@@ -1541,6 +1894,56 @@ export function PresenceArtwork({
                   unit="%"
                   onChange={(value) =>
                     updateSetting("minimumPersonArea", value / 100)
+                  }
+                />
+                <RangeSetting
+                  label="최대 사람 크기"
+                  hint="이보다 큰 것은 사람으로 보지 않습니다. 관객이 렌즈를 가리거나 바짝 붙었을 때 반응하지 않게 합니다."
+                  value={toPercent(settings.maximumPersonArea)}
+                  min={toPercent(SETTING_LIMITS.maximumPersonArea.min)}
+                  max={toPercent(SETTING_LIMITS.maximumPersonArea.max)}
+                  step={toPercent(SETTING_LIMITS.maximumPersonArea.step)}
+                  unit="%"
+                  onChange={(value) =>
+                    updateSetting("maximumPersonArea", value / 100)
+                  }
+                />
+                <RangeSetting
+                  label="한 관객당 말씀 수"
+                  hint={
+                    settings.maxVersesPerVisit === 0
+                      ? "제한 없이 계속 넘어갑니다. 한 사람이 오래 서 있으면 말씀이 끝없이 바뀝니다."
+                      : `한 사람이 떠나기 전까지 ${settings.maxVersesPerVisit}개까지만 넘깁니다. 다 넘기면 기다리고, 사람이 떠나면 다시 반응합니다.`
+                  }
+                  value={settings.maxVersesPerVisit}
+                  {...SETTING_LIMITS.maxVersesPerVisit}
+                  unit="개"
+                  onChange={(value) =>
+                    updateSetting("maxVersesPerVisit", value)
+                  }
+                />
+                <RangeSetting
+                  label="배경 점유 기준"
+                  hint={
+                    settings.backgroundOccupiedPercent === 0
+                      ? "배경 차분을 쓰지 않습니다. AI 판단만으로 움직입니다."
+                      : "화면이 이만큼 배경과 달라지면 그 자리에 누군가 있다고 봅니다. 확인된 사람이 가만히 서 있어 AI가 놓쳐도 머무름이 끊기지 않습니다."
+                  }
+                  value={settings.backgroundOccupiedPercent}
+                  {...SETTING_LIMITS.backgroundOccupiedPercent}
+                  unit="%"
+                  onChange={(value) =>
+                    updateSetting("backgroundOccupiedPercent", value)
+                  }
+                />
+                <RangeSetting
+                  label="배경 민감도"
+                  hint="배경과 다르다고 볼 밝기 차이입니다. 낮추면 예민해지고, 조명이 흔들리는 곳에서는 올리세요."
+                  value={settings.backgroundDiffThreshold}
+                  {...SETTING_LIMITS.backgroundDiffThreshold}
+                  unit=""
+                  onChange={(value) =>
+                    updateSetting("backgroundDiffThreshold", value)
                   }
                 />
                 <RangeSetting

@@ -3,7 +3,12 @@ export type PresencePhase =
   | "warming"
   | "gathering"
   | "transitioning"
-  | "cooldown";
+  | "cooldown"
+  /**
+   * 같은 관객이 계속 머물러 이번 방문에 허용된 만큼 말씀을 다 넘긴
+   * 상태입니다. 사람이 완전히 떠나면 다시 처음부터 반응합니다.
+   */
+  | "resting";
 
 export type PresenceTiming = {
   warmupMs: number;
@@ -12,6 +17,11 @@ export type PresenceTiming = {
   cooldownMs: number;
   absenceGraceMs: number;
   absenceDecayRate: number;
+  /**
+   * 사람이 한 번 와서 떠나기 전까지 넘길 수 있는 말씀의 최대 개수입니다.
+   * 0이면 제한하지 않습니다.
+   */
+  maxVersesPerVisit: number;
 };
 
 export type PresenceEngineState = {
@@ -29,6 +39,8 @@ export type PresenceEngineState = {
    */
   orderIndex: number;
   previousOrderIndex: number;
+  /** 지금 머무는 사람들이 이번 방문에 넘긴 말씀 수 */
+  versesThisVisit: number;
 };
 
 const clamp = (value: number, min: number, max: number) =>
@@ -48,6 +60,7 @@ export function createPresenceEngine(
     cooldownRemainingMs: 0,
     orderIndex: initialOrderIndex,
     previousOrderIndex: initialOrderIndex,
+    versesThisVisit: 0,
   };
 }
 
@@ -90,6 +103,10 @@ export function advancePresenceEngine(
     return next;
   }
 
+  const visitLimit = Math.max(0, Math.floor(timing.maxVersesPerVisit));
+  const visitExhausted =
+    visitLimit > 0 && previous.versesThisVisit >= visitLimit;
+
   if (previous.phase === "cooldown") {
     next.cooldownRemainingMs = Math.max(
       0,
@@ -99,7 +116,9 @@ export function advancePresenceEngine(
 
     if (next.cooldownRemainingMs === 0) {
       next.phase = next.confirmedPresent
-        ? "gathering"
+        ? visitExhausted
+          ? "resting"
+          : "gathering"
         : rawPresent
           ? "warming"
           : "idle";
@@ -107,13 +126,37 @@ export function advancePresenceEngine(
     return next;
   }
 
+  // 같은 관객이 계속 머무는 동안에는 더 넘기지 않고 기다립니다. 사람이
+  // 완전히 떠나면 아래 idle 분기에서 방문 기록이 지워집니다.
+  if (previous.phase === "resting") {
+    next.chargeMs = 0;
+    if (!next.confirmedPresent && !rawPresent) {
+      next.phase = "idle";
+      next.versesThisVisit = 0;
+    } else {
+      next.phase = "resting";
+      return next;
+    }
+  }
+
   const justConfirmed = !wasConfirmed && next.confirmedPresent;
+
+  if (next.confirmedPresent && visitExhausted) {
+    next.phase = "resting";
+    next.chargeMs = 0;
+    return next;
+  }
 
   if (next.confirmedPresent) {
     next.phase = "gathering";
     // 확인을 마친 바로 그 프레임부터 누적하면 준비 시간이 누적 시간에
     // 포함되므로, 다음 프레임부터 시간을 쌓습니다.
-    if (!justConfirmed) {
+    //
+    // 실제로 보이는 동안에만 쌓습니다. absenceGrace는 순간적인 인식
+    // 누락에도 "머무르고 있다"는 판단을 유지하기 위한 장치이지, 사람이
+    // 없는 시간을 적립해 주는 장치가 아닙니다. 이 구분이 없으면 카메라
+    // 앞을 짧게 드나드는 것만으로 말씀을 넘길 수 있습니다.
+    if (!justConfirmed && rawPresent) {
       next.chargeMs = Math.min(
         Math.max(1, timing.requiredPresenceMs),
         previous.chargeMs + dt,
@@ -123,6 +166,9 @@ export function advancePresenceEngine(
     next.phase = "warming";
   } else {
     next.phase = "idle";
+    // 아무도 없으므로 이번 방문은 끝났습니다. 다음 관객은 처음부터
+    // 반응을 받습니다.
+    next.versesThisVisit = 0;
     if (next.absenceRunMs >= Math.max(0, timing.absenceGraceMs)) {
       next.chargeMs = Math.max(
         0,
@@ -150,6 +196,7 @@ export function forceNextVerse(
     orderIndex: (previous.orderIndex + 1) % safeLength,
     transitionElapsedMs: 0,
     cooldownRemainingMs: 0,
+    versesThisVisit: previous.versesThisVisit + 1,
   };
 }
 
@@ -159,6 +206,7 @@ const PHASES: PresencePhase[] = [
   "gathering",
   "transitioning",
   "cooldown",
+  "resting",
 ];
 
 const NUMERIC_FIELDS = [
@@ -169,6 +217,7 @@ const NUMERIC_FIELDS = [
   "cooldownRemainingMs",
   "orderIndex",
   "previousOrderIndex",
+  "versesThisVisit",
 ] as const;
 
 /**

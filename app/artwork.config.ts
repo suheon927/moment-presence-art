@@ -15,6 +15,25 @@ export type Verse = {
   reference: string;
 };
 
+/**
+ * 사람을 찾는 데 쓸 모델입니다. 둘 다 저장소 안에 있으므로 값만 바꾸면
+ * 됩니다.
+ *
+ * - "lite0": 작고 빠릅니다(4.4MB). 오래된 노트북에서도 가볍습니다.
+ * - "lite2": 더 정확합니다(7.2MB). 대신 CPU를 2~3배 씁니다.
+ *
+ * 전시 노트북에서 "lite2"로 두고 운영자 화면의 `인식 주기`가 따라오는지
+ * 확인하세요. 화면이 버벅이면 인식 주기를 높이거나 "lite0"으로 되돌립니다.
+ */
+export type DetectionModel = "lite0" | "lite2";
+
+export const DETECTION_MODEL: DetectionModel = "lite2";
+
+export const DETECTION_MODEL_PATHS: Record<DetectionModel, string> = {
+  lite0: "/models/efficientdet_lite0_uint8.tflite",
+  lite2: "/models/efficientdet_lite2_int8.tflite",
+};
+
 export type ArtworkSettings = {
   warmupSeconds: number;
   requiredPresenceSeconds: number;
@@ -28,6 +47,12 @@ export type ArtworkSettings = {
   holdConfidence: number;
   confirmHits: number;
   maxMisses: number;
+  settleFrames: number;
+  settleRadius: number;
+  maximumPersonArea: number;
+  maxVersesPerVisit: number;
+  backgroundDiffThreshold: number;
+  backgroundOccupiedPercent: number;
 };
 
 export const VERSES: Verse[] = [
@@ -536,8 +561,11 @@ export const VERSES: Verse[] = [
 export const DEFAULT_SETTINGS: ArtworkSettings = {
   // 사람이 연속으로 감지되어야 "머무름"으로 인정하는 시간
   warmupSeconds: 2,
-  // 한 구절을 바꾸기 위해 누적되어야 하는 머무름
-  requiredPresenceSeconds: 12,
+  // 한 구절을 바꾸기 위해 누적되어야 하는 머무름.
+  // 관객이 실제로 서 있어야 하는 시간은 이 값만이 아닙니다.
+  // 머무름 판정(약 0.9초) + 사람 확인(2초) + 이 값 = 약 8초입니다.
+  // 앞의 두 단계도 결국 서 있어야 지나가므로 함께 계산하세요.
+  requiredPresenceSeconds: 5,
   // 두 구절이 서로 스며들며 바뀌는 시간
   transitionSeconds: 8,
   // 전환이 끝난 뒤 다시 반응하기 전까지 쉬는 시간
@@ -549,23 +577,60 @@ export const DEFAULT_SETTINGS: ArtworkSettings = {
   // requiredPresenceSeconds ÷ absenceDecayRate 입니다.
   // 0.35 = 12초 누적이 약 34초에 걸쳐 사라집니다.
   absenceDecayRate: 0.35,
-  // 새로운 사람으로 인정하기 위한 최소 확률. 천장 카메라는 오탐이
-  // 잦으므로 기본값을 높게 둡니다.
-  detectionConfidence: 0.62,
+  // 새로운 사람으로 인정하기 위한 최소 확률.
+  //
+  // 실제 전시 조건과 같은 영상으로 재본 값입니다(1280×720 갤러리 공간).
+  //   옆모습으로 걸어가는 사람 ... 0.79
+  //   뒷모습으로 서 있는 사람 ... 0.43   ← 가장 낮습니다
+  //   아무도 없는 빈 화면      ... person 후보 자체가 없음
+  //
+  // 카메라를 등지고 선 사람이 가장 낮게 나오는데, 전시에서는 관객이
+  // 화면을 보고 서 있으므로 이 자세가 흔합니다. 그래서 문턱을 넉넉히
+  // 낮추고, 정확도는 아래 confirmHits(여러 프레임 반복)와 크기·모양
+  // 필터로 얻습니다. 빈 화면에서 person 후보가 아예 잡히지 않으므로
+  // 이렇게 낮춰도 오탐이 늘지 않습니다.
+  detectionConfidence: 0.3,
   // 화면 전체 대비 사람 박스의 최소 면적(너무 먼 사람 무시)
-  minimumPersonArea: 0.02,
+  minimumPersonArea: 0.015,
   // 사람 인식 주기. 낮을수록 빠르지만 노트북 부하가 커집니다.
   // 아래 confirmHits 프레임을 모아 판단하므로 너무 크게 올리지 마세요.
   detectionIntervalMs: 180,
   // 이미 확인된 사람을 계속 따라가기 위한 최소 확률.
   // detectionConfidence보다 낮게 두어 깜빡임을 막습니다.
-  holdConfidence: 0.4,
+  holdConfidence: 0.2,
   // 같은 자리에서 이만큼 반복해서 보여야 사람으로 확정합니다.
   // 한두 프레임만 스치는 그림자나 사물을 걸러내는 핵심 값입니다.
-  confirmHits: 4,
+  confirmHits: 3,
   // 확정된 사람을 이만큼 놓쳐도 계속 있는 것으로 봅니다.
   // 사람이 겹쳐 서거나 잠깐 가려질 때 끊기지 않게 합니다.
   maxMisses: 5,
+  // 이만큼의 프레임 동안 좁은 범위에 머물러야 "머무름"으로 봅니다.
+  // 지나가는 사람과 뛰어다니는 아이를 걸러내는 값입니다.
+  // 5 × detectionIntervalMs(180ms) = 약 0.9초.
+  settleFrames: 5,
+  // 그 동안 중심이 벗어나도 되는 범위(화면 폭 대비 비율).
+  // settleFrames 동안 이만큼까지 움직여도 머무르는 것으로 봅니다.
+  // 고정된 자리에서 벗어난 거리가 아니라 움직이는 빠르기를 재므로,
+  // 조금씩 자리를 옮겨도 머무름이 끊기지 않습니다.
+  settleRadius: 0.12,
+  // 화면 대비 사람 박스의 최대 면적. 관객이 렌즈를 손으로 가리거나
+  // 카메라에 바짝 붙으면 화면 대부분을 덮는 박스가 잡히는데, 천장에서
+  // 내려찍는 화면에서 그런 크기는 사람일 수 없으므로 배제합니다.
+  maximumPersonArea: 0.55,
+  // 한 관객이 떠나기 전까지 넘길 수 있는 말씀 수. 0이면 제한 없습니다.
+  // 한 사람이 수십 분 서 있어도 말씀이 끝없이 넘어가지 않게 합니다.
+  // 사람이 완전히 떠나면 다음 관객은 처음부터 반응을 받습니다.
+  maxVersesPerVisit: 6,
+  // ── 배경 차분 ──────────────────────────────────────────────────────
+  // 고정된 카메라의 빈 화면을 기억해 두고, 그와 다른 덩어리가 자리를
+  // 차지하는지 봅니다. 사람으로 새로 인정하는 것은 여전히 AI가 하고,
+  // 이 신호는 "이미 확인된 사람이 계속 있다"를 지키는 데만 씁니다.
+  // 가만히 서 있어서 AI가 놓치는 순간에도 머무름이 끊기지 않습니다.
+
+  // 배경과 다르다고 볼 밝기 차이(0~255). 낮추면 예민해집니다.
+  backgroundDiffThreshold: 18,
+  // 자리를 차지했다고 볼 화면 비율(%). 0으로 두면 이 기능을 끕니다.
+  backgroundOccupiedPercent: 3,
 };
 
 export const ARTWORK_META = {
@@ -573,6 +638,7 @@ export const ARTWORK_META = {
   subtitle: "머무름이 말씀을 변화시키는 설치 작업",
   storageKey: "moment-artwork-settings-v1",
   orderStorageKey: "moment-artwork-order-v1",
+  ignoreZoneStorageKey: "moment-artwork-ignore-zones-v1",
   // 상태 형식이 바뀌면 번호를 올려, 옛 코드로 열려 있는 창과 섞이지
   // 않게 합니다.
   channelName: "moment-artwork-display-v2",

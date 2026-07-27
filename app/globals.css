@@ -298,6 +298,7 @@ summary:focus-visible {
     padding-top: 6%;
   }
 
+
   .verse-layer {
     /* 폭을 퍼센트로 잡아, 화면 크기가 달라도 같은 자리에서 줄이 바뀝니다. */
     width: min(calc(84% + 12% * (1 - var(--verse-scale))), 96%);
@@ -387,7 +388,7 @@ summary:focus-visible {
 @keyframes verse-word-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 0.62em, 0);
+    transform: translate3d(0, 0.38em, 0);
   }
   to {
     opacity: 1;
@@ -402,7 +403,7 @@ summary:focus-visible {
   }
   to {
     opacity: 0;
-    transform: translate3d(0, -0.5em, 0);
+    transform: translate3d(0, -0.3em, 0);
   }
 }
 
@@ -459,7 +460,49 @@ summary:focus-visible {
   width: var(--charge-progress);
   height: 100%;
   background: rgba(214, 255, 103, 0.55);
-  transition: width 180ms linear;
+  /*
+   * 폭은 컴포넌트가 매 프레임 직접 씁니다(PresenceArtwork.tsx의 게이지
+   * 보간). CSS transition을 함께 걸면 값이 바뀔 때마다 애니메이션이
+   * 다시 시작해 오히려 턱턱거리므로 걸지 않습니다.
+   */
+}
+
+/*
+ * 세로 화면에서 게이지가 맨 아래에 있으면 눈에 들어오지 않습니다.
+ * 말씀 바로 아래, 비워 둔 공간의 위쪽으로 올려 관객의 시선 안에 둡니다.
+ * 굵기와 빛도 키워 멀리서도 차오르는 것이 보이게 합니다.
+ *
+ * 이 블록은 위의 기본값보다 뒤에 있어야 합니다. 앞에 두면 나중에 오는
+ * 기본값이 이겨서 굵기와 위치가 적용되지 않습니다.
+ */
+@container stage (max-aspect-ratio: 1 / 1) {
+  .charge-line {
+    /* 가장 긴 구절이 끝나는 자리(약 50%)보다 아래, 그러나 말씀과 이어져
+       보이도록 화면 중간쯤에 둡니다. */
+    top: 58%;
+    bottom: auto;
+    left: 50%;
+    right: auto;
+    width: 42%;
+    max-width: 380px;
+    height: 3px;
+    transform: translateX(-50%);
+    border-radius: 999px;
+    background: rgba(233, 229, 220, 0.12);
+  }
+
+  .charge-line span {
+    border-radius: 999px;
+    background: var(--accent);
+    box-shadow:
+      0 0 10px rgba(214, 255, 103, 0.55),
+      0 0 26px rgba(214, 255, 103, 0.25);
+  }
+
+  /* 차오르는 동안에만 은은하게 숨쉬어, 멈춘 상태와 구분됩니다. */
+  .is-sensing .charge-line span {
+    animation: charge-breathe 2.4s ease-in-out infinite;
+  }
 }
 
 .display-shell {
@@ -534,6 +577,16 @@ summary:focus-visible {
   background: rgba(255, 141, 123, 0.07);
   color: #f2a99d;
   font-size: 11px;
+}
+
+@keyframes charge-breathe {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.35);
+  }
 }
 
 @keyframes ambient-drift-one {
@@ -845,6 +898,108 @@ summary:focus-visible {
   color: #f2a99d;
   font-size: 10px;
   line-height: 1.55;
+}
+
+/* 문제가 생겼을 때 원인과 대처를 함께 보여주는 안내 */
+.failure-note {
+  margin-top: 10px;
+  padding: 10px 11px;
+  border: 1px solid rgba(255, 141, 123, 0.4);
+  border-left-width: 2px;
+  background: rgba(255, 141, 123, 0.06);
+}
+
+.failure-note.is-recovering {
+  border-color: rgba(214, 255, 103, 0.4);
+  background: rgba(214, 255, 103, 0.05);
+}
+
+.failure-note strong {
+  display: block;
+  color: var(--danger);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.failure-note.is-recovering strong {
+  color: var(--accent);
+}
+
+.failure-note p {
+  margin: 5px 0 0;
+  color: var(--ink-muted);
+  font-size: 9px;
+  line-height: 1.6;
+}
+
+.failure-note details {
+  margin-top: 7px;
+}
+
+.failure-note summary {
+  color: #6f736f;
+  cursor: pointer;
+  font-size: 8px;
+  letter-spacing: 0.08em;
+}
+
+.failure-note code {
+  display: block;
+  margin-top: 5px;
+  color: #6f736f;
+  font-size: 8px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.ignore-zone-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.ignore-zone-actions button:disabled {
+  opacity: 0.35;
+  cursor: default;
+  text-decoration: none;
+}
+
+/* 인식이 안 될 때 무엇을 조절해야 하는지 보여주는 진단 표시 */
+.detection-diagnostics {
+  margin-top: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  background: rgba(236, 231, 220, 0.03);
+}
+
+.detection-diagnostics p {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 4px;
+  font-size: 9px;
+}
+
+.detection-diagnostics b {
+  color: #6f736f;
+  font-weight: 400;
+}
+
+.detection-diagnostics span {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.detection-diagnostics small {
+  display: block;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(236, 231, 220, 0.08);
+  color: var(--accent);
+  font-size: 9px;
+  line-height: 1.5;
 }
 
 .detection-summary {
