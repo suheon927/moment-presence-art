@@ -7,6 +7,18 @@ import {
   DETECTION_MODEL,
   DETECTION_MODEL_PATHS,
 } from "../artwork.config";
+import {
+  FULL_REGION,
+  isFullRegion,
+  mapBoxToFrame,
+  toSourceRect,
+  type DetectionRegion,
+} from "./detection-region";
+import {
+  createInferenceTiming,
+  recordInference,
+  type InferenceTiming,
+} from "./inference-timing";
 
 export type PersonBox = {
   x: number;
@@ -53,16 +65,29 @@ export type DetectorHealth = "ok" | "recovering" | "broken";
  * 그래픽 가속을 시험해 보려면 load("GPU")로 부르세요.
  */
 
+/**
+ * 잘라낸 화면을 담는 캔버스의 긴 변 상한입니다. 모델 입력이 448×448이라
+ * 이보다 크게 넘겨도 곧바로 줄어들 뿐이고, 그리는 비용만 늘어납니다.
+ */
+const MAX_CROP_SIDE = 640;
+
 export class BrowserPersonDetector {
   private detector: ObjectDetector | null = null;
   private delegate: DetectorDelegate = "CPU";
   private failures = 0;
   private reloading: Promise<void> | null = null;
   private healthState: DetectorHealth = "ok";
+  private cropCanvas: HTMLCanvasElement | null = null;
+  private timing: InferenceTiming = createInferenceTiming();
 
   /** 지금 어떤 방식으로 돌고 있는지. 운영 화면에 표시합니다. */
   get activeDelegate(): DetectorDelegate {
     return this.delegate;
+  }
+
+  /** 한 번 인식에 걸리는 시간. 운영 화면에 표시합니다. */
+  get inferenceTiming(): InferenceTiming {
+    return this.timing;
   }
 
   get health(): DetectorHealth {
@@ -137,18 +162,31 @@ export class BrowserPersonDetector {
   }
 
   /**
-   * 한 프레임의 감지 결과를 화면 비율(0~1) 좌표로 돌려줍니다.
+   * 한 프레임의 감지 결과를 **전체 화면** 비율(0~1) 좌표로 돌려줍니다.
    * 확률과 크기로 걸러내는 일은 person-tracker가 여러 프레임을 함께
    * 보면서 처리하므로, 여기서는 판단하지 않습니다.
+   *
+   * region을 주면 그 구역만 잘라 모델에 넘깁니다. 결과 좌표는 전체 화면
+   * 기준으로 되돌려 주므로, 부르는 쪽은 구역을 신경 쓸 필요가 없습니다.
    */
-  detect(video: HTMLVideoElement, timestampMs: number): PersonBox[] {
+  detect(
+    video: HTMLVideoElement,
+    timestampMs: number,
+    region: DetectionRegion = FULL_REGION,
+  ): PersonBox[] {
     if (!this.detector || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
       return [];
     }
 
+    const startedAt = performance.now();
+    // 구역이 전체라면 캔버스를 거치지 않습니다. 그리는 비용이 그대로
+    // 절약되고, 지금까지와 완전히 같은 경로로 돕니다.
+    const source = isFullRegion(region) ? video : this.cropped(video, region);
+    if (!source) return [];
+
     let result;
     try {
-      result = this.detector.detectForVideo(video, timestampMs);
+      result = this.detector.detectForVideo(source, timestampMs);
     } catch (error) {
       this.failures += 1;
       // 몇 번 연달아 실패하면 가속 문제로 보고 CPU로 내려갑니다. 복구는
@@ -166,14 +204,62 @@ export class BrowserPersonDetector {
 
     this.failures = 0;
     if (this.healthState !== "broken") this.healthState = "ok";
-    const sourceWidth = Math.max(1, video.videoWidth);
-    const sourceHeight = Math.max(1, video.videoHeight);
+    this.timing = recordInference(this.timing, performance.now() - startedAt);
+
+    // 모델이 돌려주는 좌표는 방금 넘긴 화면 기준입니다. 잘라 넘겼다면
+    // 그 화면의 크기로 나눈 뒤 전체 화면 기준으로 되돌립니다.
+    const sourceWidth = Math.max(
+      1,
+      source === video ? video.videoWidth : source.width,
+    );
+    const sourceHeight = Math.max(
+      1,
+      source === video ? video.videoHeight : source.height,
+    );
 
     return result.detections
       .map((detection) =>
         this.toPersonBox(detection, sourceWidth, sourceHeight),
       )
-      .filter((box): box is PersonBox => box !== null);
+      .filter((box): box is PersonBox => box !== null)
+      .map((box) => mapBoxToFrame(box, region));
+  }
+
+  /**
+   * 구역만 잘라 캔버스에 그립니다. 캔버스는 한 번 만들어 두고 크기가
+   * 달라질 때만 다시 잡습니다. 매 프레임 새로 만들면 그것만으로도
+   * 인식 주기를 잡아먹습니다.
+   */
+  private cropped(
+    video: HTMLVideoElement,
+    region: DetectionRegion,
+  ): HTMLCanvasElement | null {
+    if (!video.videoWidth || !video.videoHeight) return null;
+
+    const { sx, sy, sw, sh } = toSourceRect(
+      region,
+      video.videoWidth,
+      video.videoHeight,
+    );
+    // 원본보다 크게 그리지는 않습니다. 없는 정보가 생기지 않습니다.
+    const scale = Math.min(1, MAX_CROP_SIDE / Math.max(sw, sh));
+    const width = Math.max(1, Math.round(sw * scale));
+    const height = Math.max(1, Math.round(sh * scale));
+
+    let canvas = this.cropCanvas;
+    if (!canvas) {
+      canvas = document.createElement("canvas");
+      this.cropCanvas = canvas;
+    }
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, width, height);
+    return canvas;
   }
 
   close() {
@@ -185,6 +271,8 @@ export class BrowserPersonDetector {
     this.detector = null;
     this.failures = 0;
     this.healthState = "ok";
+    this.cropCanvas = null;
+    this.timing = createInferenceTiming();
   }
 
   private toPersonBox(

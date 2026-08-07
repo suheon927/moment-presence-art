@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./fonts.css";
 
 :root {
   --ink: #e9e5dc;
@@ -14,8 +15,16 @@
   --font-ui:
     Inter, Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo",
     "Noto Sans KR", sans-serif;
+  /*
+   * 작품 글꼴은 프로젝트 안에 넣은 본명조(app/fonts.css)를 먼저 씁니다.
+   * 시스템 글꼴에만 기대면 전시용 Windows 노트북에서는 앞의 것들이 모두
+   * 없어 마지막 serif, 즉 바탕체로 떨어집니다. 파일을 직접 들고 있으면
+   * 어떤 컴퓨터에서도, 인터넷이 없어도 똑같이 나옵니다.
+   *
+   * 뒤의 것들은 글꼴 파일을 아직 못 읽었을 때의 임시 대체용입니다.
+   */
   --font-art:
-    "Iowan Old Style", "AppleMyungjo", "Nanum Myeongjo", "Noto Serif KR",
+    "Noto Serif KR", "AppleMyungjo", "Nanum Myeongjo", "Apple SD Gothic Neo",
     serif;
 }
 
@@ -184,7 +193,6 @@ summary:focus-visible {
    ────────────────────────────────────────────────────────────────────────── */
 
 .artwork-stage {
-  --charge-progress: 0%;
   --ambient-strength: 0.08;
   position: relative;
   isolation: isolate;
@@ -286,43 +294,6 @@ summary:focus-visible {
   place-items: center;
 }
 
-/*
- * 세로로 긴 화면(전시용 모니터)에서는 화면을 꽉 채우지 않습니다.
- * 관객의 시선이 닿는 위쪽 1/3 지점에 말씀을 모으고, 아래쪽은 비워
- * 여백으로 둡니다. 글줄 길이도 짧게 잡아 고개를 덜 움직이게 합니다.
- */
-@container stage (max-aspect-ratio: 1 / 1) {
-  .verse-frame {
-    inset: 14% 9% 30%;
-    align-items: start;
-    padding-top: 6%;
-  }
-
-
-  .verse-layer {
-    /* 폭을 퍼센트로 잡아, 화면 크기가 달라도 같은 자리에서 줄이 바뀝니다. */
-    width: min(calc(84% + 12% * (1 - var(--verse-scale))), 96%);
-  }
-
-  .verse-layer p {
-    /* cqw = 이 화면 폭의 1%. 미리보기와 실제 화면의 비율이 같아집니다. */
-    font-size: calc(7.4cqw * var(--verse-scale));
-  }
-
-  .verse-layer .verse-reference {
-    margin-top: 5%;
-    font-size: max(9px, 1.5cqw);
-  }
-}
-
-/* 아주 길게 누운 세로 화면(9:16 이상)에서는 조금 더 위로 올립니다. */
-@container stage (max-aspect-ratio: 10 / 16) {
-  .verse-frame {
-    inset: 12% 8% 34%;
-    padding-top: 4%;
-  }
-}
-
 .verse-layer {
   /* 구절 길이에 따라 컴포넌트가 0.42~1 사이 값을 넣어 줍니다. */
   --verse-scale: 1;
@@ -340,7 +311,14 @@ summary:focus-visible {
   font-weight: 400;
   /* 작아질수록 줄 간격과 자간을 조금 넓혀 읽기 편하게 합니다. */
   line-height: calc(1.62 - 0.28 * var(--verse-scale));
-  letter-spacing: calc(-0.05em * var(--verse-scale));
+  /*
+   * 본명조는 글자폭이 넉넉해 기본 자간 그대로 두면 헐거워 보입니다.
+   * 크게 나올수록 더 조여야 한 덩어리로 읽힙니다.
+   */
+  letter-spacing: calc(-0.03em * var(--verse-scale));
+  /* 숫자와 라틴 글자가 섞여도 글자폭이 흔들리지 않게 합니다. */
+  font-variant-numeric: lining-nums proportional-nums;
+  font-kerning: normal;
   /* 한글은 어절 단위로만 줄을 바꿉니다. 없으면 "하나님/의"처럼
      단어 중간이 끊어집니다. */
   word-break: keep-all;
@@ -356,6 +334,59 @@ summary:focus-visible {
   font-size: clamp(10px, 1vw, 13px);
   letter-spacing: 0.2em;
   text-transform: uppercase;
+}
+
+/*
+ * 세로로 긴 화면(전시용 모니터)에서는 화면을 꽉 채우지 않습니다.
+ * 관객의 시선이 닿는 위쪽 1/3 지점에 말씀을 모으고, 아래쪽은 비워
+ * 여백으로 둡니다. 글줄 길이도 짧게 잡아 고개를 덜 움직이게 합니다.
+ *
+ * 이 블록은 반드시 위의 기본값들보다 뒤에 와야 합니다. @container는
+ * 우선순위를 더 주지 않으므로, 앞에 두면 나중에 오는 기본값이 이겨서
+ * 세로 화면 전용 크기가 통째로 무시됩니다.
+ */
+@container stage (max-aspect-ratio: 1 / 1) {
+  .verse-frame {
+    inset: 14% 9% 30%;
+    align-items: start;
+    padding-top: 6%;
+  }
+
+  .verse-layer {
+    /* 폭을 퍼센트로 잡아, 화면 크기가 달라도 같은 자리에서 줄이 바뀝니다. */
+    width: min(calc(84% + 12% * (1 - var(--verse-scale))), 96%);
+  }
+
+  .verse-layer p {
+    /* cqw = 이 화면 폭의 1%. 미리보기와 실제 화면의 비율이 같아집니다. */
+    font-size: calc(7.4cqw * var(--verse-scale));
+  }
+
+  .verse-layer .verse-reference {
+    margin-top: 5%;
+    font-size: max(9px, 1.5cqw);
+  }
+}
+
+/*
+ * 실제 전시 화면처럼 크게 나올 때만 한 단계 얇은 굵기를 씁니다.
+ * 큰 글씨에서는 400이 다소 묵직해 보이고 300이 훨씬 단정합니다.
+ *
+ * 운영자 화면의 작은 세로 미리보기도 같은 세로 비율이므로, 비율로
+ * 가르면 그쪽 획까지 사라집니다. 그래서 실제 폭으로 가릅니다.
+ */
+@container stage (max-aspect-ratio: 1 / 1) and (min-width: 700px) {
+  .verse-layer p {
+    font-weight: 300;
+  }
+}
+
+/* 아주 길게 누운 세로 화면(9:16 이상)에서는 조금 더 위로 올립니다. */
+@container stage (max-aspect-ratio: 10 / 16) {
+  .verse-frame {
+    inset: 12% 8% 34%;
+    padding-top: 4%;
+  }
 }
 
 /* ── 말씀 전환: 어절이 하나씩 순서대로 오고 간다 ─────────────────────── */
@@ -446,96 +477,194 @@ summary:focus-visible {
 }
 
 /*
- * 머무름 표시.
+ * 머무름 표시. 1초에 하나씩 점이 놓입니다.
  *
- * 막대처럼 딱딱한 가장자리를 두면 눈이 그 경계를 정확히 좇기 때문에
- * 아주 작은 속도 변화도 계단처럼 보입니다. 배경 트랙까지 있으면 비교할
- * 기준선이 생겨 더 도드라집니다. 그래서 경계 없는 빛 번짐으로 그립니다.
- * 관객에게 필요한 것은 정확한 수치가 아니라 "쌓이고 있다"는 느낌이고,
- * 정확한 값은 운영자 화면에 초 단위로 따로 표시됩니다.
+ * 채워지는 막대는 값이 조금만 흔들려도 그대로 드러납니다. 머무름은
+ * 0.1초마다 갱신되고 AI가 사람을 한두 프레임 놓치면 그 순간 멈추기
+ * 때문에, 아무리 부드럽게 보간해도 눈이 경계를 좇는 한 턱턱거림이
+ * 보입니다.
+ *
+ * 점은 켜졌거나 안 켜졌거나 둘 중 하나여서 그 사이의 흔들림이 아예
+ * 표현되지 않습니다. 대신 점 하나가 놓이는 순간이 또렷한 사건이 되어,
+ * 관객은 "얼마나 찼는가"가 아니라 "몇 초가 세어졌는가"를 봅니다.
  */
-.charge-line {
+.dwell-marks {
   position: absolute;
   z-index: 3;
-  left: 42px;
-  right: 42px;
-  bottom: 22px;
-  height: 2px;
-  background: transparent;
+  left: 0;
+  right: 0;
+  bottom: 20px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  pointer-events: none;
+  --mark-size: 6px;
 }
 
-.charge-line span {
-  display: block;
-  width: var(--charge-progress);
-  height: 100%;
+.dwell-mark {
+  position: relative;
+  width: var(--mark-size);
+  height: var(--mark-size);
+  border-radius: 50%;
+  /* 아직 오지 않은 초. 자리만 아주 희미하게 지킵니다. */
+  background: rgba(233, 229, 220, 0.15);
+  /* 꺼질 때(사람이 떠나 머무름이 줄어들 때)는 조용히 물러납니다. */
+  transition:
+    background 800ms ease,
+    box-shadow 800ms ease,
+    transform 800ms ease;
+}
+
+.dwell-mark.is-lit {
+  background: rgba(226, 255, 140, 0.95);
+  box-shadow: 0 0 calc(var(--mark-size) * 1.8) rgba(214, 255, 103, 0.45);
   /*
-   * 가운데에서 좌우로 자라납니다. 기준선을 없앤 마당에 한쪽 끝에
-   * 붙여 두면 빛이 엉뚱한 자리에 떠 있는 것처럼 보입니다.
+   * 위에서 내려와 한 번 튀고 자리를 잡습니다. 그 뒤로는 촛불처럼
+   * 아주 느리게 흔들립니다.
+   *
+   * 두 애니메이션이 건드리는 속성이 겹치지 않아야 합니다.
+   * mark-land는 transform과 opacity, mark-flicker는 box-shadow와
+   * filter만 씁니다. 겹치면 나중 것이 앞의 것을 덮어씁니다.
    */
-  margin: 0 auto;
+  animation:
+    mark-land 640ms cubic-bezier(0.16, 0.86, 0.34, 1),
+    mark-flicker 3.4s ease-in-out infinite;
   /*
-   * 가운데는 고르게 밝고 양 끝만 사라집니다. 가운데까지 옅어지게 하면
-   * 폭이 늘어도 밝은 부분의 크기가 비슷해서 길이가 진행도로 읽히지
-   * 않습니다. 끝이 흐린 덕분에 추적할 경계는 여전히 없습니다.
+   * 흔들림만 점마다 어긋나게 합니다. 음수 지연이라 기다리지 않고
+   * 이미 진행 중인 지점부터 시작하므로, 켜지는 순간은 늦지 않으면서
+   * 줄 전체가 한 몸처럼 맥동하지 않습니다.
    */
-  background: linear-gradient(
-    90deg,
-    rgba(214, 255, 103, 0) 0%,
-    rgba(214, 255, 103, 0.8) 22%,
-    rgba(214, 255, 103, 0.8) 78%,
-    rgba(214, 255, 103, 0) 100%
-  );
-  /* 번짐 정도. 아래 숨쉬기 애니메이션도 이 값을 함께 써야 하므로
-     변수로 둡니다. filter를 따로 지정하면 서로 덮어씁니다. */
-  --charge-blur: 1.5px;
-  filter: blur(var(--charge-blur));
-  /*
-   * 폭은 컴포넌트가 매 프레임 직접 씁니다(PresenceArtwork.tsx의 게이지
-   * 보간). CSS transition을 함께 걸면 값이 바뀔 때마다 애니메이션이
-   * 다시 시작해 오히려 턱턱거리므로 걸지 않습니다.
-   */
+  animation-delay: 0ms, calc(var(--mark-index) * -270ms);
 }
 
 /*
- * 세로 화면에서 게이지가 맨 아래에 있으면 눈에 들어오지 않습니다.
- * 말씀 바로 아래, 비워 둔 공간의 위쪽으로 올려 관객의 시선 안에 둡니다.
- * 굵기와 빛도 키워 멀리서도 차오르는 것이 보이게 합니다.
+ * 점이 놓이는 순간 물결이 한 번 번집니다. 이 파문이 "지금 1초가
+ * 세어졌다"를 알리는 신호이고, 멀리서도 이것만은 보입니다.
+ */
+.dwell-mark::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(214, 255, 103, 0.6);
+  opacity: 0;
+}
+
+.dwell-mark.is-lit::after {
+  animation: mark-ripple 1s cubic-bezier(0.22, 0.7, 0.3, 1);
+}
+
+/*
+ * 다 세어진 순간. 안쪽에서 바깥으로 빛이 한 번 훑고 지나가며 말씀이
+ * 넘어갑니다. 이때만 지연을 주어 파도처럼 번지게 합니다.
+ */
+.dwell-marks.is-complete .dwell-mark {
+  animation: mark-fulfil 1.1s ease-out;
+  animation-delay: calc(var(--mark-index) * 70ms);
+}
+
+/*
+ * 이름이 mark-ripple과 달라야 합니다. 이미 끝난 CSS 애니메이션은
+ * animation-name이 바뀔 때만 다시 시작합니다. 시간만 바꿔서는 마지막
+ * 점이 놓일 때 쓴 파문이 그대로 끝난 상태로 남아 다시 퍼지지 않습니다.
+ */
+.dwell-marks.is-complete .dwell-mark::after {
+  animation: mark-ripple-wide 1.3s cubic-bezier(0.22, 0.7, 0.3, 1);
+  animation-delay: calc(var(--mark-index) * 70ms);
+}
+
+/*
+ * 세로 화면에서는 맨 아래에 두면 눈에 들어오지 않습니다. 말씀 바로
+ * 아래, 비워 둔 공간의 위쪽으로 올려 관객의 시선 안에 둡니다.
  *
  * 이 블록은 위의 기본값보다 뒤에 있어야 합니다. 앞에 두면 나중에 오는
- * 기본값이 이겨서 굵기와 위치가 적용되지 않습니다.
+ * 기본값이 이겨서 크기와 위치가 적용되지 않습니다.
  */
 @container stage (max-aspect-ratio: 1 / 1) {
-  .charge-line {
-    /* 가장 긴 구절이 끝나는 자리(약 50%)보다 아래, 그러나 말씀과 이어져
-       보이도록 화면 중간쯤에 둡니다. */
+  .dwell-marks {
+    /* 가장 긴 구절이 끝나는 자리(약 50%)보다 아래에 둡니다.
+       높이를 0으로 두면 점들이 이 선 위에 정확히 얹히고, 아래쪽 화면
+       크기별 규칙이 bottom을 다시 지정해도 위치가 밀리지 않습니다. */
     top: 58%;
     bottom: auto;
-    left: 50%;
-    right: auto;
-    width: 52%;
-    max-width: 460px;
-    height: 9px;
-    transform: translateX(-50%);
-    /* 기준선을 두지 않습니다. 남은 길이가 보이면 눈이 그것과 비교하며
-       채워지는 속도를 재게 됩니다. */
-    background: transparent;
+    height: 0;
+    /* 화면 폭에 비례합니다. 운영자 미리보기와 실제 세로 화면이 같은
+       비율로 보이도록 cqw를 씁니다. */
+    --mark-size: clamp(7px, 1.5cqw, 20px);
+    gap: clamp(14px, 3.2cqw, 44px);
   }
 
-  .charge-line span {
-    background: linear-gradient(
-      90deg,
-      rgba(214, 255, 103, 0) 0%,
-      rgba(226, 255, 140, 0.95) 18%,
-      rgba(226, 255, 140, 0.95) 82%,
-      rgba(214, 255, 103, 0) 100%
-    );
-    /* 멀리서도 보이도록 번지게 합니다. 번짐이 클수록 계단이 묻힙니다. */
-    --charge-blur: 4px;
+  .dwell-mark.is-lit {
+    box-shadow: 0 0 calc(var(--mark-size) * 2.4) rgba(214, 255, 103, 0.55);
   }
 
-  /* 차오르는 동안에만 은은하게 숨쉬어, 멈춘 상태와 구분됩니다. */
-  .is-sensing .charge-line span {
-    animation: charge-breathe 2.4s ease-in-out infinite;
+  .dwell-mark::after {
+    /* 멀리서도 보이도록 파문을 조금 더 뚜렷하게 그립니다. */
+    border-width: 2px;
+  }
+}
+
+@keyframes mark-land {
+  0% {
+    opacity: 0;
+    transform: translateY(-140%) scale(0.3);
+  }
+  58% {
+    opacity: 1;
+    transform: translateY(6%) scale(1.32);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mark-flicker {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.35);
+  }
+}
+
+@keyframes mark-ripple {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.7);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(3.6);
+  }
+}
+
+/* 다 세어졌을 때의 파문. 한 번 더, 더 넓게 퍼집니다. */
+@keyframes mark-ripple-wide {
+  0% {
+    opacity: 0.8;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(5.2);
+  }
+}
+
+@keyframes mark-fulfil {
+  0% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  30% {
+    transform: scale(1.5);
+    filter: brightness(1.9);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
   }
 }
 
@@ -611,16 +740,6 @@ summary:focus-visible {
   background: rgba(255, 141, 123, 0.07);
   color: #f2a99d;
   font-size: 11px;
-}
-
-@keyframes charge-breathe {
-  0%,
-  100% {
-    filter: blur(var(--charge-blur)) brightness(1);
-  }
-  50% {
-    filter: blur(var(--charge-blur)) brightness(1.45);
-  }
 }
 
 @keyframes ambient-drift-one {
@@ -871,6 +990,9 @@ summary:focus-visible {
   color: #737773;
   background: #090a0a;
   font-size: 11px;
+  /* 이 안내가 감지 구역 끌기를 가로채지 않게 합니다. 영상이 준비되기
+     전에만 보이지만, 가로채면 "끌어도 아무 일이 없다"로 보입니다. */
+  pointer-events: none;
 }
 
 .detection-overlay {
@@ -892,6 +1014,51 @@ summary:focus-visible {
   font-size: 8px;
   line-height: 16px;
   white-space: nowrap;
+}
+
+/*
+ * 감지 구역을 끌어서 그리는 층. 사람 상자(.detection-overlay)보다 위에
+ * 있어야 포인터를 받습니다.
+ */
+.region-picker {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.region-box {
+  position: absolute;
+  display: block;
+  border: 1px dashed rgba(214, 255, 103, 0.85);
+  /* 구역 밖을 어둡게 덮어, 지금 AI가 보는 범위가 한눈에 보이게 합니다.
+     테두리 밖을 칠하는 대신 아주 큰 그림자를 씁니다. */
+  box-shadow: 0 0 0 9999px rgba(7, 8, 8, 0.55);
+  pointer-events: none;
+}
+
+.region-box.is-drawing {
+  border-style: solid;
+  background: rgba(214, 255, 103, 0.1);
+}
+
+.headroom-note {
+  display: block;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-left: 2px solid var(--line-strong);
+  background: rgba(236, 231, 220, 0.04);
+  line-height: 1.5;
+}
+
+.headroom-note.is-tight {
+  border-left-color: var(--accent);
+}
+
+.headroom-note.is-over {
+  border-left-color: var(--danger);
+  background: rgba(255, 141, 123, 0.07);
+  color: #f2a99d;
 }
 
 .media-caption {
@@ -1370,9 +1537,7 @@ summary:focus-visible {
     bottom: 29px;
   }
 
-  .charge-line {
-    left: 28px;
-    right: 28px;
+  .dwell-marks {
     bottom: 18px;
   }
 

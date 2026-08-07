@@ -639,6 +639,7 @@ export const ARTWORK_META = {
   storageKey: "moment-artwork-settings-v1",
   orderStorageKey: "moment-artwork-order-v1",
   ignoreZoneStorageKey: "moment-artwork-ignore-zones-v1",
+  regionStorageKey: "moment-artwork-detection-region-v1",
   // 상태 형식이 바뀌면 번호를 올려, 옛 코드로 열려 있는 창과 섞이지
   // 않게 합니다.
   channelName: "moment-artwork-display-v2",

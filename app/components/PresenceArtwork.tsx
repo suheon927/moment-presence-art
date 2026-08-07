@@ -4,6 +4,7 @@ import {
   Fragment,
   type CSSProperties,
   type ChangeEvent,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -61,7 +62,23 @@ import {
   wordSchedule,
   type VerseRole,
 } from "../lib/verse-motion";
-import { approach } from "../lib/smoothing";
+import { litMarks, markCount } from "../lib/dwell-marks";
+import {
+  FULL_REGION,
+  frameToPreview,
+  isFullRegion,
+  normalizeRegion,
+  previewToFrame,
+  regionFromDrag,
+  regionZoom,
+  toSourceRect,
+  type DetectionRegion,
+} from "../lib/detection-region";
+import {
+  createInferenceTiming,
+  describeHeadroom,
+  type InferenceTiming,
+} from "../lib/inference-timing";
 import {
   advanceBackground,
   createBackgroundState,
@@ -79,13 +96,6 @@ import {
   videoFailureNote,
   type FailureNote,
 } from "../lib/failure-notes";
-
-/**
- * 머무름 게이지가 목표값을 따라가는 속도입니다. 남은 거리의 절반을
- * 좁히는 데 걸리는 시간이며, 짧게 할수록 즉각적이지만 계단이 드러나고
- * 길게 할수록 부드럽지만 뒤처집니다.
- */
-const CHARGE_HALF_LIFE_MS = 260;
 
 /**
  * 배경 차분을 계산할 때 쓰는 화면 크기입니다. 작게 줄이면 계산이 가볍고,
@@ -239,7 +249,8 @@ function ArtworkStage({
   const bloom = isTransitioning ? Math.sin(transitionProgress * Math.PI) : 0;
 
   const stageStyle = {
-    "--charge-progress": `${chargeProgress * 100}%`,
+    // 배경 빛은 계속 이어지는 값이라 그대로 씁니다. 경계가 없어 흔들림이
+    // 드러나지 않으므로 점처럼 끊어 셀 이유가 없습니다.
     "--ambient-strength": Math.max(0.08, chargeProgress, bloom),
     "--transition-bloom": bloom,
   } as CSSProperties;
@@ -247,46 +258,10 @@ function ArtworkStage({
   const total = Math.max(1, order.length);
   const pad = String(total).length;
 
-  // 게이지는 매 프레임 직접 그립니다.
-  //
-  // 머무름 값은 0.1초마다 갱신되고 AI가 사람을 놓치면 잠깐 멈춥니다.
-  // 그 값을 CSS transition에 맡기면 값이 바뀔 때마다 애니메이션이 처음부터
-  // 다시 시작해 빨라졌다 느려졌다를 반복합니다. 대신 화면 주사율에 맞춰
-  // 목표값으로 조금씩 다가가면 흐름이 끊기지 않습니다.
-  const chargeFillRef = useRef<HTMLSpanElement>(null);
-  const chargeTargetRef = useRef(chargeProgress);
-
-  useEffect(() => {
-    chargeTargetRef.current = chargeProgress;
-  }, [chargeProgress]);
-
-  useEffect(() => {
-    let frame = 0;
-    let last = performance.now();
-    let shown = chargeTargetRef.current;
-
-    const paint = (now: number) => {
-      // 탭이 잠들었다 깨어나면 간격이 매우 커지므로 잘라냅니다.
-      const delta = Math.min(200, now - last);
-      last = now;
-
-      const next = approach(
-        shown,
-        chargeTargetRef.current,
-        delta,
-        CHARGE_HALF_LIFE_MS,
-      );
-      if (next !== shown) {
-        shown = next;
-        const element = chargeFillRef.current;
-        if (element) element.style.width = `${(shown * 100).toFixed(2)}%`;
-      }
-      frame = requestAnimationFrame(paint);
-    };
-
-    frame = requestAnimationFrame(paint);
-    return () => cancelAnimationFrame(frame);
-  }, []);
+  // 머무름은 채워지는 막대가 아니라 하나씩 놓이는 점으로 셉니다.
+  // 이유는 app/lib/dwell-marks.ts 를 보세요.
+  const marks = markCount(settings.requiredPresenceSeconds);
+  const lit = litMarks(engine.chargeMs, settings.requiredPresenceSeconds);
 
   return (
     <section
@@ -332,8 +307,18 @@ function ArtworkStage({
           {engine.confirmedPresent ? "presence" : "stillness"}
         </span>
       </div>
-      <div className="charge-line" aria-hidden="true">
-        <span ref={chargeFillRef} />
+      <div
+        className={`dwell-marks ${lit >= marks ? "is-complete" : ""}`}
+        aria-hidden="true"
+      >
+        {Array.from({ length: marks }, (_, index) => (
+          <span
+            key={index}
+            className={`dwell-mark ${index < lit ? "is-lit" : ""}`}
+            // 안쪽에서 바깥으로 갈수록 착지가 아주 조금씩 늦습니다.
+            style={{ "--mark-index": index } as CSSProperties}
+          />
+        ))}
       </div>
     </section>
   );
@@ -412,6 +397,15 @@ export function PresenceArtwork({
   });
   // 전시 시작 전에 등록해 두는 "사람이 아닌 것들"의 자리
   const [ignoreZones, setIgnoreZones] = useState<PersonBox[]>([]);
+  // 관객이 서는 구역. 이 부분만 잘라서 AI에 넘깁니다.
+  const [region, setRegion] = useState<DetectionRegion>(FULL_REGION);
+  // 구역을 끌어서 그리는 중일 때의 시작·현재 지점
+  const [drag, setDrag] = useState<{
+    start: { x: number; y: number };
+    end: { x: number; y: number };
+  } | null>(null);
+  const [inferenceTiming, setInferenceTiming] =
+    useState<InferenceTiming>(createInferenceTiming);
   const [diagnostics, setDiagnostics] = useState<TrackerDiagnostics | null>(
     null,
   );
@@ -443,12 +437,18 @@ export function PresenceArtwork({
   const displayWindowRef = useRef<Window | null>(null);
   const cameraRetryRef = useRef({ attempt: 0, timer: 0 });
   const ignoreZonesRef = useRef<PersonBox[]>([]);
+  const regionRef = useRef<DetectionRegion>(FULL_REGION);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const backgroundRef = useRef(createBackgroundState());
   const backgroundHeldRef = useRef(false);
   const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const startCameraRef = useRef<((deviceId?: string) => void) | null>(null);
 
   const timing = useMemo(() => toTiming(settings), [settings]);
+  const headroom = useMemo(
+    () => describeHeadroom(inferenceTiming, settings.detectionIntervalMs),
+    [inferenceTiming, settings.detectionIntervalMs],
+  );
   const chargeProgress = getChargeProgress(engine, timing);
   const peopleCount =
     inputMode === "manual" ? (manualPresent ? 1 : 0) : people.length;
@@ -486,6 +486,34 @@ export function PresenceArtwork({
       );
     }
   }, [displayOnly, ignoreZones]);
+
+  useEffect(() => {
+    regionRef.current = region;
+    // 보는 구역이 달라지면 기억해 둔 빈 화면은 더 이상 맞지 않습니다.
+    // 그대로 두면 구역 전체가 "배경과 다름"으로 잡힙니다.
+    backgroundRef.current = createBackgroundState();
+    backgroundHeldRef.current = false;
+    if (!displayOnly) {
+      window.localStorage.setItem(
+        ARTWORK_META.regionStorageKey,
+        JSON.stringify(region),
+      );
+    }
+  }, [displayOnly, region]);
+
+  useEffect(() => {
+    if (displayOnly) return;
+    const stored = window.localStorage.getItem(ARTWORK_META.regionStorageKey);
+    if (!stored) return;
+    try {
+      const parsed: unknown = JSON.parse(stored);
+      const restored = normalizeRegion(parsed);
+      const timer = window.setTimeout(() => setRegion(restored), 0);
+      return () => window.clearTimeout(timer);
+    } catch {
+      window.localStorage.removeItem(ARTWORK_META.regionStorageKey);
+    }
+  }, [displayOnly]);
 
   useEffect(() => {
     if (displayOnly) return;
@@ -720,7 +748,7 @@ export function PresenceArtwork({
    * 안 되므로 계산 부담이 거의 없습니다.
    */
   const sampleGrayscale = useCallback(
-    (video: HTMLVideoElement): Uint8Array | null => {
+    (video: HTMLVideoElement, region: DetectionRegion): Uint8Array | null => {
       if (!video.videoWidth || !video.videoHeight) return null;
 
       let canvas = sampleCanvasRef.current;
@@ -735,7 +763,14 @@ export function PresenceArtwork({
       if (!ctx) return null;
 
       try {
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        // 배경 비교도 AI와 같은 구역만 봅니다. 구역 밖 통로를 지나는
+        // 사람이 "자리를 차지했다"로 잡히면 안 됩니다.
+        const { sx, sy, sw, sh } = toSourceRect(
+          region,
+          video.videoWidth,
+          video.videoHeight,
+        );
+        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
         const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const gray = new Uint8Array(canvas.width * canvas.height);
         for (let i = 0, p = 0; i < gray.length; i += 1, p += 4) {
@@ -815,9 +850,10 @@ export function PresenceArtwork({
           // 자리에서 반복해 보인 대상만 사람으로 확정합니다.
           trackerRef.current = advanceTracker(
             trackerRef.current,
-            detector.detect(video, now),
+            detector.detect(video, now, regionRef.current),
             toTrackerConfig(currentSettings, ignoreZonesRef.current),
           );
+          setInferenceTiming(detector.inferenceTiming);
           setPeople(getConfirmedPeople(trackerRef.current));
           setPendingTracks(countPendingTracks(trackerRef.current));
           setMovingTracks(countMovingTracks(trackerRef.current));
@@ -828,7 +864,7 @@ export function PresenceArtwork({
           // 고정된 카메라의 빈 화면과 비교해, 그 자리에 무언가 남아
           // 있는지도 함께 봅니다. AI가 가만히 서 있는 사람을 놓치는
           // 순간에도 머무름이 끊기지 않게 하는 신호입니다.
-          const gray = sampleGrayscale(video);
+          const gray = sampleGrayscale(video, regionRef.current);
           if (gray) {
             backgroundRef.current = advanceBackground(
               backgroundRef.current,
@@ -1193,25 +1229,29 @@ export function PresenceArtwork({
     }));
   };
 
-  const detectionBoxStyle = (person: PersonBox): CSSProperties => {
-    const containerAspect = 16 / 9;
-    if (videoAspect > containerAspect) {
-      const verticalScale = containerAspect / videoAspect;
-      return {
-        left: `${person.x * 100}%`,
-        top: `${((1 - verticalScale) / 2 + person.y * verticalScale) * 100}%`,
-        width: `${person.width * 100}%`,
-        height: `${person.height * verticalScale * 100}%`,
-      };
-    }
-
-    const horizontalScale = videoAspect / containerAspect;
+  /** 영상 좌표의 상자를 미리보기 안의 자리로 옮겨 그립니다. */
+  const detectionBoxStyle = (box: DetectionRegion): CSSProperties => {
+    const placed = frameToPreview(box, videoAspect);
     return {
-      left: `${((1 - horizontalScale) / 2 + person.x * horizontalScale) * 100}%`,
-      top: `${person.y * 100}%`,
-      width: `${person.width * horizontalScale * 100}%`,
-      height: `${person.height * 100}%`,
+      left: `${placed.x * 100}%`,
+      top: `${placed.y * 100}%`,
+      width: `${placed.width * 100}%`,
+      height: `${placed.height * 100}%`,
     };
+  };
+
+  const regionBoxStyle = detectionBoxStyle;
+
+  /** 미리보기에서 누른 자리를 영상 비율(0~1) 좌표로 되돌립니다. */
+  const pointerRatio = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return previewToFrame(
+      {
+        x: (event.clientX - rect.left) / Math.max(1, rect.width),
+        y: (event.clientY - rect.top) / Math.max(1, rect.height),
+      },
+      videoAspect,
+    );
   };
 
   /**
@@ -1568,7 +1608,85 @@ export function PresenceArtwork({
                       : "녹화 영상을 선택해주세요"}
                 </div>
               )}
+
+              {/*
+                끌어서 감지 구역을 그립니다. 그린 구역만 잘라 AI에 넘기므로
+                모델 입력에서 사람이 그만큼 커집니다.
+
+                이 층은 미리보기 안에서 마지막에 와야 합니다. 안내 문구가
+                뒤에 오면 불투명한 배경이 그려 둔 구역을 덮어 버립니다.
+              */}
+              {inputMode !== "manual" && (
+                <div
+                  className="region-picker"
+                  role="button"
+                  tabIndex={0}
+                  aria-label="끌어서 감지 구역 지정"
+                  onPointerDown={(event) => {
+                    try {
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                    } catch {
+                      // 포인터를 붙잡지 못해도 그리기는 됩니다.
+                    }
+                    const point = pointerRatio(event);
+                    // 시작점은 ref에도 둡니다. 빠르게 끌면 다시 그려지기
+                    // 전에 pointerup이 와서, state만 보면 시작점이 아직
+                    // 비어 있어 끌기가 통째로 무시됩니다.
+                    dragStartRef.current = point;
+                    setDrag({ start: point, end: point });
+                  }}
+                  onPointerMove={(event) => {
+                    const start = dragStartRef.current;
+                    if (!start) return;
+                    setDrag({ start, end: pointerRatio(event) });
+                  }}
+                  onPointerUp={(event) => {
+                    const start = dragStartRef.current;
+                    dragStartRef.current = null;
+                    setDrag(null);
+                    if (!start) return;
+
+                    const end = pointerRatio(event);
+                    // 그리려던 게 아니라 그냥 눌렀을 때는 바꾸지 않습니다.
+                    const dragged =
+                      Math.abs(end.x - start.x) > 0.04 &&
+                      Math.abs(end.y - start.y) > 0.04;
+                    if (dragged) setRegion(regionFromDrag(start, end));
+                  }}
+                  onPointerCancel={() => {
+                    dragStartRef.current = null;
+                    setDrag(null);
+                  }}
+                >
+                  {!isFullRegion(region) && !drag && (
+                    <span
+                      className="region-box"
+                      style={regionBoxStyle(region)}
+                      aria-hidden="true"
+                    />
+                  )}
+                  {drag && (
+                    <span
+                      className="region-box is-drawing"
+                      style={regionBoxStyle(
+                        regionFromDrag(drag.start, drag.end),
+                      )}
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+              )}
             </div>
+
+            {inputMode !== "manual" && (
+              <p className="media-caption">
+                {isFullRegion(region)
+                  ? "미리보기에서 관객이 서는 자리를 끌어서 지정하면, 그 구역만 잘라 AI에 넘겨 인식이 정확해집니다."
+                  : `감지 구역 지정됨 · 이 구역만 봅니다 (사람이 약 ${regionZoom(
+                      region,
+                    ).toFixed(1)}배 크게 보입니다)`}
+              </p>
+            )}
 
             {inputMode === "video" && videoName && (
               <p className="media-caption" title={videoName}>
@@ -1646,6 +1764,38 @@ export function PresenceArtwork({
                   <span>{diagnostics.rejectedByIgnoreZone}개</span>
                 </p>
                 <p>
+                  <b>한 번 인식에 걸리는 시간</b>
+                  <span>
+                    {inferenceTiming.samples === 0
+                      ? "아직 없음"
+                      : `평균 ${Math.round(
+                          inferenceTiming.average,
+                        )}ms · 최대 ${Math.round(inferenceTiming.worst)}ms`}
+                  </span>
+                </p>
+                <p>
+                  <b>처리 여유</b>
+                  <span>
+                    {headroom.title}
+                    {inferenceTiming.samples >= 5 &&
+                      ` · 주기의 ${Math.round(
+                        (inferenceTiming.average /
+                          Math.max(1, settings.detectionIntervalMs)) *
+                          100,
+                      )}%`}
+                  </span>
+                </p>
+                <p>
+                  <b>보고 있는 구역</b>
+                  <span>
+                    {isFullRegion(region)
+                      ? "화면 전체"
+                      : `${Math.round(region.width * 100)}×${Math.round(
+                          region.height * 100,
+                        )}% · 사람이 약 ${regionZoom(region).toFixed(1)}배 크게`}
+                  </span>
+                </p>
+                <p>
                   <b>배경과 다른 부분</b>
                   <span>
                     {settings.backgroundOccupiedPercent === 0
@@ -1677,7 +1827,21 @@ export function PresenceArtwork({
                             ? "찾기는 했지만 사람 모양이 아니라고 판단했습니다."
                             : "정상적으로 사람을 추적하고 있습니다."}
                 </small>
+                {headroom.level !== "unknown" && headroom.level !== "fine" && (
+                  <small className={`headroom-note is-${headroom.level}`}>
+                    {headroom.action}
+                  </small>
+                )}
                 <div className="ignore-zone-actions">
+                  {!isFullRegion(region) && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => setRegion(FULL_REGION)}
+                    >
+                      감지 구역을 화면 전체로 되돌리기
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="text-button"
