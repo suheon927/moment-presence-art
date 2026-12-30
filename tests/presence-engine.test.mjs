@@ -15,7 +15,6 @@ const timing = {
   cooldownMs: 2000,
   absenceGraceMs: 500,
   absenceDecayRate: 0.1,
-  maxVersesPerVisit: 0,
 };
 
 test("준비 시간이 지난 다음 프레임부터 머무름을 누적한다", () => {
@@ -128,55 +127,47 @@ test("형식이 다른 창에서 온 상태는 받지 않는다", () => {
   assert.equal(isPresenceEngineState({ ...valid, rawPresent: 1 }), false);
 });
 
-test("한 관객이 계속 서 있으면 정해진 개수까지만 넘어간다", () => {
-  const limited = { ...timing, maxVersesPerVisit: 2 };
-  const hold = (state, ms = 500) =>
-    advancePresenceEngine(state, true, ms, limited, 5);
-
+test("말씀을 받은 사람만 남으면 기다리고 더 넘기지 않는다", () => {
+  const served = { servedPresent: true, readerLeft: false };
   let state = createPresenceEngine();
-  // 사람이 떠나지 않고 계속 서 있습니다.
-  for (let tick = 0; tick < 60; tick += 1) state = hold(state);
+  while (state.versesFromPresence === 0) {
+    state = advancePresenceEngine(state, true, 500, timing, 5);
+  }
+  assert.equal(state.orderIndex, 1);
 
-  assert.equal(state.versesThisVisit, 2, "상한을 넘겨 넘어갔습니다");
+  for (let tick = 0; tick < 100; tick += 1) {
+    state = advancePresenceEngine(state, false, 500, timing, 5, served);
+  }
   assert.equal(state.phase, "resting");
-  assert.equal(state.orderIndex, 2);
+  assert.equal(state.orderIndex, 1);
 
-  // 더 서 있어도 바뀌지 않습니다.
-  for (let tick = 0; tick < 40; tick += 1) state = hold(state);
+  // 아직 받지 않은 사람이 오면 다시 반응합니다.
+  for (let tick = 0; tick < 20 && state.orderIndex === 1; tick += 1) {
+    state = advancePresenceEngine(state, true, 500, timing, 5, served);
+  }
   assert.equal(state.orderIndex, 2);
-  assert.equal(state.phase, "resting");
 });
 
-test("관객이 떠나면 다음 관객은 처음부터 반응을 받는다", () => {
-  const limited = { ...timing, maxVersesPerVisit: 1 };
-  let state = createPresenceEngine();
-  for (let tick = 0; tick < 40; tick += 1) {
-    state = advancePresenceEngine(state, true, 500, limited, 5);
-  }
-  assert.equal(state.phase, "resting");
-  assert.equal(state.versesThisVisit, 1);
+test("말씀을 받은 사람이 떠나면 쉬는 시간이 바로 끝난다", () => {
+  const cooling = {
+    ...createPresenceEngine(),
+    phase: "cooldown",
+    cooldownRemainingMs: 30_000,
+  };
+  const stay = { servedPresent: true, readerLeft: false };
+  const gone = { servedPresent: false, readerLeft: true };
 
-  // 완전히 떠납니다.
-  for (let tick = 0; tick < 6; tick += 1) {
-    state = advancePresenceEngine(state, false, 500, limited, 5);
-  }
-  assert.equal(state.phase, "idle");
-  assert.equal(state.versesThisVisit, 0, "방문 기록이 지워지지 않았습니다");
-
-  // 새 관객이 오면 다시 넘어갑니다.
-  const before = state.orderIndex;
-  for (let tick = 0; tick < 40; tick += 1) {
-    state = advancePresenceEngine(state, true, 500, limited, 5);
-  }
-  assert.notEqual(state.orderIndex, before);
+  assert.equal(
+    advancePresenceEngine(cooling, false, 100, timing, 5, stay)
+      .cooldownRemainingMs,
+    29_900,
+  );
+  assert.equal(
+    advancePresenceEngine(cooling, false, 100, timing, 5, gone).phase,
+    "idle",
+  );
 });
 
-test("상한을 0으로 두면 제한하지 않는다", () => {
-  const unlimited = { ...timing, maxVersesPerVisit: 0 };
-  let state = createPresenceEngine();
-  for (let tick = 0; tick < 200; tick += 1) {
-    state = advancePresenceEngine(state, true, 500, unlimited, 5);
-  }
-  assert.ok(state.versesThisVisit > 3, "제한 없이 넘어가지 않았습니다");
-  assert.notEqual(state.phase, "resting");
+test("손으로 넘긴 말씀은 관객이 받은 것으로 세지 않는다", () => {
+  assert.equal(forceNextVerse(createPresenceEngine(), 5).versesFromPresence, 0);
 });

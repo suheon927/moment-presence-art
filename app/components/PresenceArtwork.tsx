@@ -16,17 +16,17 @@ import {
   DEFAULT_SETTINGS,
   VERSES,
   type ArtworkSettings,
+  type DetectionModel,
   type Verse,
 } from "../artwork.config";
 import {
   advancePresenceEngine,
+  EMPTY_AUDIENCE,
+  type Audience,
   createPresenceEngine,
   forceNextVerse,
-  getChargeProgress,
-  getTransitionProgress,
   isPresenceEngineState,
   type PresenceEngineState,
-  type PresencePhase,
 } from "../lib/presence-engine";
 import {
   SETTING_LIMITS,
@@ -45,7 +45,6 @@ import {
   countPendingTracks,
   createTrackerState,
   getConfirmedPeople,
-  getSettledPeople,
   toTrackerConfig,
   type TrackerDiagnostics,
 } from "../lib/person-tracker";
@@ -53,16 +52,29 @@ import {
   createSequentialOrder,
   createShuffledOrder,
   findOrderPosition,
-  moveOrderItem,
+  queueNext,
   normalizeOrder,
   type VerseOrderMode,
 } from "../lib/verse-order";
 import {
   splitWords,
-  wordSchedule,
+  verseTiming,
   type VerseRole,
 } from "../lib/verse-motion";
-import { litMarks, markCount } from "../lib/dwell-marks";
+import { groupWords } from "../lib/verse-lines";
+import {
+  describeFlow,
+  describeHealth,
+  summarizeOperation,
+} from "../lib/operator-status";
+import {
+  FlowSteps,
+  HealthList,
+  OperatorTabs,
+  RangeSetting,
+  SettingGroup,
+  type OperatorTab,
+} from "./OperatorParts";
 import {
   FULL_REGION,
   frameToPreview,
@@ -80,12 +92,25 @@ import {
   type InferenceTiming,
 } from "../lib/inference-timing";
 import {
+  DETECTION_TICK_MS,
+  advancePace,
+  createPace,
+  frameScale,
+  describeFit,
+  type Benchmarks,
+} from "../lib/laptop-fit";
+import {
   advanceBackground,
   createBackgroundState,
   isBackgroundReady,
-  resolvePresence,
   toBackgroundConfig,
 } from "../lib/background-monitor";
+import {
+  createTurnsState,
+  giveVerse,
+  isServedTrack,
+  observeVisitors,
+} from "../lib/visitor-turns";
 import {
   cameraFailureNote,
   cameraLostNote,
@@ -121,20 +146,20 @@ type DisplayMessage =
       type: "state";
       engine: PresenceEngineState;
       rawPresent: boolean;
-    };
+    }
+  // 관객용 창이 자기 크기를 알립니다. 운영자 화면은 이것으로 창이 열려
+  // 있는지 알고, 미리보기를 같은 비율로 그립니다.
+  | { type: "display-alive"; width: number; height: number }
+  | { type: "display-closed" }
+  | { type: "close-display" };
 
 // artwork.config.ts의 기본값도 한 번 검증해, 손으로 고친 값이 범위를
 // 벗어나도 작품이 멈추지 않게 합니다.
 const BASE_SETTINGS = normalizeSettings(DEFAULT_SETTINGS);
 
-const PHASE_LABEL: Record<PresencePhase, string> = {
-  idle: "기다리는 중",
-  warming: "사람 확인 중",
-  gathering: "머무름을 쌓는 중",
-  transitioning: "말씀이 바뀌는 중",
-  cooldown: "잠시 쉬는 중",
-  resting: "같은 관객 · 기다림",
-};
+/** 관객용 창이 살아 있다고 알리는 간격과, 닫혔다고 볼 때까지의 시간 */
+const DISPLAY_ALIVE_MS = 2000;
+const DISPLAY_LOST_MS = 7000;
 
 // 비율(0.018)과 제어판 표시(1.8%) 사이를 오갈 때 소수점 오차를 남기지 않습니다.
 const toPercent = (ratio: number) => Math.round(ratio * 1000) / 10;
@@ -153,9 +178,6 @@ const verseScale = (text: string) => {
   return Math.round(scale * 1000) / 1000;
 };
 
-const formatSeconds = (milliseconds: number) =>
-  `${Math.max(0, milliseconds / 1000).toFixed(milliseconds < 10000 ? 1 : 0)}초`;
-
 /** 재생 순서상 position번째에 놓인 말씀입니다. */
 function verseAt(order: number[], position: number): Verse {
   const list = order.length > 0 ? order : [0];
@@ -164,9 +186,8 @@ function verseAt(order: number[], position: number): Verse {
 }
 
 /**
- * 말씀 한 겹입니다. 어절마다 시간차를 준 CSS 애니메이션으로 나타나고
- * 사라집니다. 진행률을 매 프레임 계산하지 않으므로 화면이 60fps로
- * 부드럽게 움직입니다.
+ * 말씀 한 겹입니다. 한 덩어리로 흐려지며 물러나거나 또렷해지며 나타납니다.
+ * 진행률을 매 프레임 계산하지 않고 CSS 애니메이션에 맡깁니다.
  */
 function VerseLayer({
   verse,
@@ -185,42 +206,35 @@ function VerseLayer({
   const [lockedTransitionMs] = useState(transitionMs);
 
   const words = useMemo(() => splitWords(verse.text), [verse.text]);
-  // 마지막 칸은 구절 출처 자리입니다.
-  const steps = useMemo(
-    () => wordSchedule(words, verse.reference, lockedTransitionMs, role),
-    [words, verse.reference, lockedTransitionMs, role],
-  );
+  const groups = useMemo(() => groupWords(words), [words]);
   const moving = role === "leaving" || entrance;
-
-  const stepStyle = (index: number): CSSProperties => {
-    const step = steps[index];
-    return {
-      "--word-delay": `${step.delayMs}ms`,
-      "--word-duration": `${step.durationMs}ms`,
-    } as CSSProperties;
-  };
+  const { delayMs, durationMs } = verseTiming(lockedTransitionMs, role);
 
   return (
     <article
       className={`verse-layer ${
         moving ? (role === "leaving" ? "is-leaving" : "is-entering") : ""
       }`}
-      style={{ "--verse-scale": verseScale(verse.text) } as CSSProperties}
+      style={
+        {
+          "--verse-scale": verseScale(verse.text),
+          "--verse-delay": `${delayMs}ms`,
+          "--verse-duration": `${durationMs}ms`,
+        } as CSSProperties
+      }
       aria-hidden={role === "leaving" ? "true" : undefined}
     >
       <p>
-        {words.map((word, index) => (
-          <Fragment key={`${index}-${word}`}>
-            {index > 0 ? " " : null}
-            <span className="verse-word" style={stepStyle(index)}>
-              {word}
+        {groups.map((group, groupIndex) => (
+          <Fragment key={group[0]}>
+            {groupIndex > 0 ? " " : null}
+            <span className="verse-group">
+              {group.map((index) => words[index]).join(" ")}
             </span>
           </Fragment>
         ))}
       </p>
-      <span className="verse-reference" style={stepStyle(words.length)}>
-        {verse.reference}
-      </span>
+      <span className="verse-reference">{verse.reference}</span>
     </article>
   );
 }
@@ -229,51 +243,26 @@ function ArtworkStage({
   engine,
   settings,
   order,
-  rawPresent,
   displayOnly,
 }: {
   engine: PresenceEngineState;
   settings: ArtworkSettings;
   order: number[];
-  rawPresent: boolean;
   displayOnly?: boolean;
 }) {
   const timing = toTiming(settings);
-  const transitionProgress = getTransitionProgress(engine, timing);
-  const chargeProgress = getChargeProgress(engine, timing);
   const current = verseAt(order, engine.orderIndex);
   const previous = verseAt(order, engine.previousOrderIndex);
 
   const isTransitioning = engine.phase === "transitioning";
-  // 두 구절이 교차하는 순간 배경 빛이 한 번 부풀어 오릅니다.
-  const bloom = isTransitioning ? Math.sin(transitionProgress * Math.PI) : 0;
-
-  const stageStyle = {
-    // 배경 빛은 계속 이어지는 값이라 그대로 씁니다. 경계가 없어 흔들림이
-    // 드러나지 않으므로 점처럼 끊어 셀 이유가 없습니다.
-    "--ambient-strength": Math.max(0.08, chargeProgress, bloom),
-    "--transition-bloom": bloom,
-  } as CSSProperties;
-
-  const total = Math.max(1, order.length);
-  const pad = String(total).length;
-
-  // 머무름은 채워지는 막대가 아니라 하나씩 놓이는 점으로 셉니다.
-  // 이유는 app/lib/dwell-marks.ts 를 보세요.
-  const marks = markCount(settings.requiredPresenceSeconds);
-  const lit = litMarks(engine.chargeMs, settings.requiredPresenceSeconds);
 
   return (
     <section
-      className={`artwork-stage ${rawPresent ? "is-sensing" : ""} ${
-        displayOnly ? "is-display-only" : ""
-      }`}
-      style={stageStyle}
+      className={`artwork-stage ${displayOnly ? "is-display-only" : ""}`}
       data-testid="artwork-stage"
       aria-label="말씀 작품 화면"
     >
-      <div className="ambient ambient-one" aria-hidden="true" />
-      <div className="ambient ambient-two" aria-hidden="true" />
+      <div className="lantern-glow" aria-hidden="true" />
       <div className="grain" aria-hidden="true" />
 
       {/* 낭독 영역은 구절이 바뀌어도 유지되도록 바깥에 둡니다. */}
@@ -287,7 +276,7 @@ function ArtworkStage({
             animate
           />
         )}
-        {/* key를 구절마다 바꿔, 새 구절이 들어올 때마다 어절 애니메이션이
+        {/* key를 구절마다 바꿔, 새 구절이 들어올 때마다 애니메이션이
             처음부터 재생되게 합니다. */}
         <VerseLayer
           key={`entering-${current.id}-${engine.orderIndex}`}
@@ -297,71 +286,7 @@ function ArtworkStage({
           animate={isTransitioning}
         />
       </div>
-
-      <div className="stage-foot">
-        <span className="stage-index">
-          {String(engine.orderIndex + 1).padStart(pad, "0")} / {total}
-        </span>
-        <span className="presence-whisper">
-          <i aria-hidden="true" />
-          {engine.confirmedPresent ? "presence" : "stillness"}
-        </span>
-      </div>
-      <div
-        className={`dwell-marks ${lit >= marks ? "is-complete" : ""}`}
-        aria-hidden="true"
-      >
-        {Array.from({ length: marks }, (_, index) => (
-          <span
-            key={index}
-            className={`dwell-mark ${index < lit ? "is-lit" : ""}`}
-            // 안쪽에서 바깥으로 갈수록 착지가 아주 조금씩 늦습니다.
-            style={{ "--mark-index": index } as CSSProperties}
-          />
-        ))}
-      </div>
     </section>
-  );
-}
-
-function RangeSetting({
-  label,
-  hint,
-  value,
-  min,
-  max,
-  step,
-  unit,
-  onChange,
-}: {
-  label: string;
-  hint: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  unit: string;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <label className="range-setting">
-      <span>
-        <b>{label}</b>
-        <output>
-          {value}
-          {unit}
-        </output>
-      </span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(event) => onChange(Number(event.target.value))}
-      />
-      <small>{hint}</small>
-    </label>
   );
 }
 
@@ -378,6 +303,8 @@ export function PresenceArtwork({
   const [manualPresent, setManualPresent] = useState(false);
   const [rawPresent, setRawPresent] = useState(false);
   const [people, setPeople] = useState<PersonBox[]>([]);
+  /** people과 같은 순서로, 말씀을 이미 받은 사람인지 */
+  const [servedPeople, setServedPeople] = useState<boolean[]>([]);
   const [modelStatus, setModelStatus] = useState<ModelStatus>("idle");
   const [mediaReady, setMediaReady] = useState(false);
   const [failure, setFailure] = useState<FailureNote | null>(null);
@@ -406,6 +333,12 @@ export function PresenceArtwork({
   } | null>(null);
   const [inferenceTiming, setInferenceTiming] =
     useState<InferenceTiming>(createInferenceTiming);
+  // 노트북 속도에 맞춰 자동으로 정한 모델과 인식 주기
+  const [laptopFit, setLaptopFit] = useState<{
+    model: DetectionModel | null;
+    benchmarks: Benchmarks;
+    intervalMs: number;
+  } | null>(null);
   const [diagnostics, setDiagnostics] = useState<TrackerDiagnostics | null>(
     null,
   );
@@ -419,8 +352,19 @@ export function PresenceArtwork({
   );
   const [orderMode, setOrderMode] = useState<VerseOrderMode>("shuffled");
 
+  const [tab, setTab] = useState<OperatorTab>("live");
+  const [verseQuery, setVerseQuery] = useState("");
+  // 관객용 창의 크기. 닫혀 있으면 null입니다.
+  const [displaySize, setDisplaySize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
+  // 창을 닫아도 미리보기 비율은 마지막에 본 화면을 따릅니다.
+  const [previewAspect, setPreviewAspect] = useState(16 / 9);
+
   const videoRef = useRef<HTMLVideoElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
+  const displaySeenRef = useRef(0);
+  const verseListRef = useRef<HTMLOListElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const detectorRef = useRef<BrowserPersonDetector | null>(null);
   const detectorPromiseRef = useRef<Promise<void> | null>(null);
@@ -432,6 +376,11 @@ export function PresenceArtwork({
   const channelRef = useRef<BroadcastChannel | null>(null);
   const mediaOperationRef = useRef(0);
   const trackerRef = useRef(createTrackerState());
+  const turnsRef = useRef(createTurnsState());
+  const audienceRef = useRef<Audience>(EMPTY_AUDIENCE);
+  /** 수동 모드의 가상 사람. 켤 때마다 새 사람으로 봅니다. */
+  const manualVisitorRef = useRef({ present: false, received: 0 });
+  const versesFromPresenceRef = useRef(0);
   const orderRef = useRef(order);
   const orderLoadedRef = useRef(false);
   const displayWindowRef = useRef<Window | null>(null);
@@ -444,12 +393,14 @@ export function PresenceArtwork({
   const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const startCameraRef = useRef<((deviceId?: string) => void) | null>(null);
 
-  const timing = useMemo(() => toTiming(settings), [settings]);
-  const headroom = useMemo(
-    () => describeHeadroom(inferenceTiming, settings.detectionIntervalMs),
-    [inferenceTiming, settings.detectionIntervalMs],
+  const activeIntervalMs = Math.max(
+    settings.detectionIntervalMs,
+    laptopFit?.intervalMs ?? 0,
   );
-  const chargeProgress = getChargeProgress(engine, timing);
+  const headroom = useMemo(
+    () => describeHeadroom(inferenceTiming, activeIntervalMs),
+    [inferenceTiming, activeIntervalMs],
+  );
   const peopleCount =
     inputMode === "manual" ? (manualPresent ? 1 : 0) : people.length;
   const latestStateMessageRef = useRef<DisplayMessage>({
@@ -462,6 +413,54 @@ export function PresenceArtwork({
     rawPresentRef.current = present;
     setRawPresent(present);
   }, []);
+
+  /** 수동 모드의 가상 사람을 엔진이 읽는 관객 상황으로 바꿉니다. */
+  const syncManualVisitor = useCallback(() => {
+    const { present, received } = manualVisitorRef.current;
+    const limit = settingsRef.current.versesPerPerson;
+    const waiting = present && (limit === 0 || received < limit);
+    audienceRef.current = {
+      servedPresent: present && !waiting,
+      readerLeft: !present && received > 0,
+    };
+    updateRawPresence(waiting);
+  }, [updateRawPresence]);
+
+  // 말씀 수 설정을 바꾸면 가상 사람에게도 바로 적용합니다.
+  useEffect(() => {
+    if (displayOnly || inputMode !== "manual") return;
+    syncManualVisitor();
+  }, [displayOnly, inputMode, settings.versesPerPerson, syncManualVisitor]);
+
+  // 머무름이 차서 말씀이 바뀌면, 그때 머물던 사람들이 받은 것으로 적습니다.
+  // 바뀐 직후 1초 이상은 전환 중이라 그 사이에 다시 쌓이지 않습니다.
+  useEffect(() => {
+    if (displayOnly) return;
+    const before = versesFromPresenceRef.current;
+    versesFromPresenceRef.current = engine.versesFromPresence;
+    if (engine.versesFromPresence <= before) return;
+
+    if (inputMode === "manual") {
+      manualVisitorRef.current.received += 1;
+      syncManualVisitor();
+      return;
+    }
+    turnsRef.current = giveVerse(
+      turnsRef.current,
+      settingsRef.current.versesPerPerson,
+      settingsRef.current.requiredPresenceSeconds * 1000,
+    );
+    // 배경 차분이 붙들고 있던 것은 방금 말씀을 받은 사람입니다. 풀지
+    // 않으면 그 사람의 자리만으로 다음 말씀이 쌓입니다.
+    // 화면 표시는 다음 인식에서 함께 갱신됩니다.
+    backgroundHeldRef.current = false;
+    rawPresentRef.current = false;
+  }, [
+    displayOnly,
+    engine.versesFromPresence,
+    inputMode,
+    syncManualVisitor,
+  ]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -633,7 +632,25 @@ export function PresenceArtwork({
         return;
       }
 
-      if (!displayOnly) return;
+      if (!displayOnly) {
+        if (message.type === "display-alive") {
+          const { width, height } = message;
+          if (!(width > 0) || !(height > 0)) return;
+          displaySeenRef.current = performance.now();
+          setDisplaySize((current) =>
+            current?.width === width && current.height === height
+              ? current
+              : { width, height },
+          );
+          setPreviewAspect(width / height);
+        }
+        if (message.type === "display-closed") setDisplaySize(null);
+        return;
+      }
+      if (message.type === "close-display") {
+        window.close();
+        return;
+      }
       if (message.type === "settings") {
         setSettings(normalizeSettings(message.settings, BASE_SETTINGS));
       }
@@ -649,11 +666,39 @@ export function PresenceArtwork({
       }
     };
 
+    let stopWatching = () => {};
     if (displayOnly) {
       channel.postMessage({ type: "request-state" } satisfies DisplayMessage);
+
+      const announce = () =>
+        channel.postMessage({
+          type: "display-alive",
+          width: window.innerWidth,
+          height: window.innerHeight,
+        } satisfies DisplayMessage);
+      const sayGoodbye = () =>
+        channel.postMessage({ type: "display-closed" } satisfies DisplayMessage);
+      announce();
+      const timer = window.setInterval(announce, DISPLAY_ALIVE_MS);
+      window.addEventListener("resize", announce);
+      window.addEventListener("pagehide", sayGoodbye);
+      stopWatching = () => {
+        window.clearInterval(timer);
+        window.removeEventListener("resize", announce);
+        window.removeEventListener("pagehide", sayGoodbye);
+      };
+    } else {
+      // 관객용 창이 갑자기 꺼지면 인사 없이 소식이 끊깁니다.
+      const timer = window.setInterval(() => {
+        if (performance.now() - displaySeenRef.current > DISPLAY_LOST_MS) {
+          setDisplaySize(null);
+        }
+      }, DISPLAY_ALIVE_MS);
+      stopWatching = () => window.clearInterval(timer);
     }
 
     return () => {
+      stopWatching();
       channel.close();
       channelRef.current = null;
     };
@@ -700,6 +745,7 @@ export function PresenceArtwork({
           delta,
           currentTiming,
           orderRef.current.length,
+          audienceRef.current,
         ),
       );
     }, 100);
@@ -726,10 +772,11 @@ export function PresenceArtwork({
     }
 
     setMediaReady(false);
-    trackerRef.current = createTrackerState();
+    trackerRef.current = createTrackerState(trackerRef.current.nextId);
     setPeople([]);
     setPendingTracks(0);
     setMovingTracks(0);
+    audienceRef.current = EMPTY_AUDIENCE;
     updateRawPresence(false);
   }, [updateRawPresence]);
 
@@ -824,34 +871,91 @@ export function PresenceArtwork({
     }
 
     let lastDetectionAt = 0;
+    // 머무름을 시간으로 세기 위해, 마지막으로 인식이 성공한 시각을 따로
+    // 둡니다. 첫 인식은 앞선 기록이 없으므로 한 번으로 칩니다.
+    let lastSuccessAt: number | null = null;
+    let pace = createPace(settingsRef.current.detectionIntervalMs);
+    let lastBaseInterval = settingsRef.current.detectionIntervalMs;
     let lastVideoTime = -1;
     // 감지가 한 번이라도 성공했는지. 한 번도 못 했다면 모델이 사람을
     // 놓치는 게 아니라 인식 자체가 돌지 않는 것이므로 다르게 안내합니다.
     let everSucceeded = false;
     const startedAt = performance.now();
 
-    const detect = () => {
+    // RF-DETR은 결과를 기다리는 동안 화면이 계속 돕니다. 그 사이 다음
+    // 인식이 겹쳐 시작되거나, 입력을 바꾼 뒤 늦은 결과가 섞이지 않게 합니다.
+    let detecting = false;
+    let stopped = false;
+
+    const detect = async () => {
+      if (detecting) return;
       const now = performance.now();
       const video = videoRef.current;
       const detector = detectorRef.current;
       const currentSettings = settingsRef.current;
+      const baseInterval = currentSettings.detectionIntervalMs;
+      if (baseInterval !== lastBaseInterval) {
+        // 운영자가 주기를 바꾸면 그 값에서 다시 맞춰 갑니다.
+        lastBaseInterval = baseInterval;
+        pace = createPace(baseInterval);
+      }
 
       if (
         video &&
         detector &&
         !video.paused &&
         video.currentTime !== lastVideoTime &&
-        now - lastDetectionAt >= currentSettings.detectionIntervalMs
+        now - lastDetectionAt >= pace.intervalMs
       ) {
         lastDetectionAt = now;
         lastVideoTime = video.currentTime;
+        detecting = true;
         try {
           // 한 프레임의 판단을 그대로 쓰지 않고, 여러 프레임에 걸쳐 같은
           // 자리에서 반복해 보인 대상만 사람으로 확정합니다.
+          const boxes = await detector.detect(video, now, regionRef.current);
+          if (stopped) return;
+          // 모델을 바꾸는 중이면 이번 화면은 판단하지 않고 넘깁니다.
+          // 오래 이어지면 "사람 없음"으로 되돌립니다.
+          if (boxes === null) {
+            if (detector.health === "broken") setFailure(detectorBrokenNote());
+            if (now - (lastSuccessAt ?? startedAt) > 5000) {
+              trackerRef.current = createTrackerState(
+                trackerRef.current.nextId,
+              );
+              setPeople([]);
+              updateRawPresence(false);
+            }
+            return;
+          }
+          const scale =
+            lastSuccessAt === null
+              ? 1
+              : frameScale(now - lastSuccessAt, baseInterval);
+          lastSuccessAt = now;
           trackerRef.current = advanceTracker(
             trackerRef.current,
-            detector.detect(video, now, regionRef.current),
-            toTrackerConfig(currentSettings, ignoreZonesRef.current),
+            boxes,
+            toTrackerConfig(currentSettings, ignoreZonesRef.current, scale),
+          );
+          // 이 노트북이 느려졌으면 다음 인식까지 더 쉬게 합니다.
+          pace = advancePace(
+            pace,
+            performance.now() - now,
+            baseInterval,
+            now,
+          );
+          const fit = {
+            model: detector.modelName,
+            benchmarks: detector.benchmarks,
+            intervalMs: pace.intervalMs,
+          };
+          setLaptopFit((current) =>
+            current?.model === fit.model &&
+            current.benchmarks === fit.benchmarks &&
+            current.intervalMs === fit.intervalMs
+              ? current
+              : fit,
           );
           setInferenceTiming(detector.inferenceTiming);
           setPeople(getConfirmedPeople(trackerRef.current));
@@ -869,7 +973,7 @@ export function PresenceArtwork({
             backgroundRef.current = advanceBackground(
               backgroundRef.current,
               gray,
-              toBackgroundConfig(currentSettings),
+              toBackgroundConfig(currentSettings, scale),
             );
             const bg = backgroundRef.current;
             setBackground({
@@ -880,20 +984,33 @@ export function PresenceArtwork({
             });
           }
 
-          // 말씀을 넘기는 판단은 "한자리에 머문 사람"만 씁니다. 지나가거나
-          // 뛰어다니는 사람은 박스로는 보이지만 머무름을 쌓지 않습니다.
-          const settled = getSettledPeople(trackerRef.current);
-          const resolved = resolvePresence(
+          // 말씀을 넘기는 판단은 "한자리에 머문, 아직 말씀을 받지 않은
+          // 사람"만 씁니다. 지나가거나 뛰어다니는 사람과 이미 받은 사람은
+          // 박스로는 보이지만 머무름을 쌓지 않습니다.
+          const limit = currentSettings.versesPerPerson;
+          const seen = observeVisitors(
+            turnsRef.current,
             backgroundHeldRef.current,
-            settled.length,
+            trackerRef.current.tracks,
             backgroundRef.current.occupied,
+            now,
+            limit,
+            currentSettings.absenceGraceSeconds * 1000,
           );
-          backgroundHeldRef.current = resolved.held;
-          updateRawPresence(resolved.present);
+          turnsRef.current = seen.turns;
+          audienceRef.current = seen.audience;
+          backgroundHeldRef.current = seen.held;
+          setServedPeople(
+            trackerRef.current.tracks
+              .filter((track) => track.confirmed)
+              .map((track) => isServedTrack(seen.turns, track.id, limit)),
+          );
+          updateRawPresence(seen.present);
           // 일시적인 오류로 남은 안내문은 정상 감지가 돌아오면 지웁니다.
           setFailure((current) => (current ? null : current));
         } catch (error) {
-          trackerRef.current = createTrackerState();
+          if (stopped) return;
+          trackerRef.current = createTrackerState(trackerRef.current.nextId);
           setPeople([]);
           setPendingTracks(0);
           setMovingTracks(0);
@@ -901,16 +1018,18 @@ export function PresenceArtwork({
           setFailure(
             detectionFailureNote(error, detector.activeDelegate),
           );
+        } finally {
+          detecting = false;
         }
       } else if (
         video &&
         now - lastDetectionAt >
-          Math.max(1500, currentSettings.detectionIntervalMs * 5)
+          Math.max(1500, pace.intervalMs * 5)
       ) {
         // 카메라 케이블이 빠지거나 영상이 정지되면 마지막 감지 결과가
         // 화면에 영구히 남지 않도록 안전하게 "사람 없음"으로 되돌립니다.
         lastDetectionAt = now;
-        trackerRef.current = createTrackerState();
+        trackerRef.current = createTrackerState(trackerRef.current.nextId);
         setPeople([]);
         setPendingTracks(0);
         setMovingTracks(0);
@@ -926,11 +1045,12 @@ export function PresenceArtwork({
       }
     };
 
-    const timer = window.setInterval(detect, 100);
+    const timer = window.setInterval(() => void detect(), DETECTION_TICK_MS);
     return () => {
+      stopped = true;
       window.clearInterval(timer);
       // 입력을 바꾸면 이전 화면에서 쌓은 추적 기록과 배경을 버립니다.
-      trackerRef.current = createTrackerState();
+      trackerRef.current = createTrackerState(trackerRef.current.nextId);
       backgroundRef.current = createBackgroundState();
       backgroundHeldRef.current = false;
     };
@@ -947,16 +1067,18 @@ export function PresenceArtwork({
     stopMedia();
     setInputMode("manual");
     setFailure(null);
-    updateRawPresence(manualPresent);
-  }, [manualPresent, stopMedia, updateRawPresence]);
+    turnsRef.current = createTurnsState();
+    syncManualVisitor();
+  }, [stopMedia, syncManualVisitor]);
 
   const toggleManualPresence = useCallback(() => {
-    setManualPresent((current) => {
-      const next = !current;
-      updateRawPresence(next);
-      return next;
-    });
-  }, [updateRawPresence]);
+    const manual = manualVisitorRef.current;
+    manual.present = !manual.present;
+    // 다시 켜면 새로 온 사람입니다.
+    if (manual.present) manual.received = 0;
+    setManualPresent(manual.present);
+    syncManualVisitor();
+  }, [syncManualVisitor]);
 
   useEffect(() => {
     if (displayOnly || inputMode !== "manual") return;
@@ -981,6 +1103,7 @@ export function PresenceArtwork({
       if (!file) return;
 
       stopMedia();
+      turnsRef.current = createTurnsState();
       const operationId = mediaOperationRef.current;
       setInputMode("video");
       setVideoName(file.name);
@@ -1170,6 +1293,18 @@ export function PresenceArtwork({
     [ensureDetector, scheduleCameraRetry, stopMedia, updateRawPresence],
   );
 
+  // 말씀 탭을 열면 지금 보이는 말씀이 목록 가운데에 오게 합니다. 열어 둔
+  // 동안에는 스스로 움직이지 않습니다.
+  useEffect(() => {
+    if (tab !== "verses") return;
+    const list = verseListRef.current;
+    const row = list?.querySelector<HTMLElement>("[aria-current]");
+    if (!list || !row) return;
+    const offset =
+      row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    list.scrollTop += offset - list.clientHeight / 2;
+  }, [tab]);
+
   // 자동 재연결이 최신 startCamera를 부를 수 있게 연결해 둡니다.
   useEffect(() => {
     startCameraRef.current = (deviceId) => {
@@ -1214,19 +1349,30 @@ export function PresenceArtwork({
     applyOrder(createSequentialOrder(VERSES.length), "sequential");
   };
 
-  const moveVerse = (position: number, offset: number) => {
-    applyOrder(moveOrderItem(order, position, position + offset));
+  /** 지금 화면은 그대로 두고, 고른 말씀을 다음 차례로 옮깁니다. */
+  const showNext = (position: number) => {
+    applyOrder(queueNext(order, position, engine.orderIndex));
   };
 
-  const jumpToPosition = (position: number) => {
-    setEngine((current) => ({
-      ...current,
-      phase: "transitioning",
-      previousOrderIndex: current.orderIndex,
-      orderIndex: position,
-      transitionElapsedMs: 0,
-      cooldownRemainingMs: 0,
-    }));
+  const resetFlow = () => {
+    setEngine(createPresenceEngine());
+    manualVisitorRef.current = { present: false, received: 0 };
+    turnsRef.current = createTurnsState();
+    audienceRef.current = EMPTY_AUDIENCE;
+    backgroundHeldRef.current = false;
+    setManualPresent(false);
+    updateRawPresence(false);
+  };
+
+  const relearnBackground = () => {
+    backgroundRef.current = createBackgroundState();
+    backgroundHeldRef.current = false;
+    setBackground({
+      coverage: 0,
+      occupied: false,
+      relearning: false,
+      ready: false,
+    });
   };
 
   /** 영상 좌표의 상자를 미리보기 안의 자리로 옮겨 그립니다. */
@@ -1255,8 +1401,8 @@ export function PresenceArtwork({
   };
 
   /**
-   * PPT 발표 모드처럼, 관객용 창을 두 번째 화면(세로 모니터)에 바로
-   * 띄웁니다. Window Management 권한을 주면 화면을 스스로 찾아 옮기고,
+   * PPT 발표 모드처럼, 관객용 창을 두 번째 화면(모니터나 프로젝터)에
+   * 바로 띄웁니다. 가로든 세로든 그 화면의 비율에 맞춰집니다. Window Management 권한을 주면 화면을 스스로 찾아 옮기고,
    * 권한이 없거나 지원하지 않는 브라우저에서는 일반 창으로 열립니다.
    */
   const openDisplayWindow = async () => {
@@ -1290,15 +1436,14 @@ export function PresenceArtwork({
     if (typeof api.getScreenDetails === "function") {
       try {
         const details = await api.getScreenDetails();
-        // 지금 제어판이 있는 화면이 아닌 다른 화면 중, 가장 세로로 긴 것을
+        // 지금 제어판이 있는 화면이 아닌 다른 화면 중, 가장 큰 것을
         // 관객용으로 씁니다.
         const others = details.screens.filter(
           (screen) => screen !== details.currentScreen,
         );
         const chosen = others.sort(
           (a, b) =>
-            b.availHeight / Math.max(1, b.availWidth) -
-            a.availHeight / Math.max(1, a.availWidth),
+            b.availWidth * b.availHeight - a.availWidth * a.availHeight,
         )[0];
 
         if (chosen) {
@@ -1315,11 +1460,11 @@ export function PresenceArtwork({
         }
       } catch {
         notice =
-          "화면 배치 권한이 없어 일반 창으로 열었습니다. 창을 세로 모니터로 옮기고 전체 화면을 눌러주세요.";
+          "화면 배치 권한이 없어 일반 창으로 열었습니다. 창을 관객용 화면으로 옮기고 전체 화면을 눌러주세요.";
       }
     } else {
       notice =
-        "이 브라우저는 자동 화면 배치를 지원하지 않습니다. 창을 세로 모니터로 옮기고 전체 화면을 눌러주세요.";
+        "이 브라우저는 자동 화면 배치를 지원하지 않습니다. 창을 관객용 화면으로 옮기고 전체 화면을 눌러주세요.";
     }
 
     const child = window.open(displayUrl, "moment-artwork-display", placement);
@@ -1345,18 +1490,14 @@ export function PresenceArtwork({
   };
 
   const closeDisplayWindow = () => {
+    // 이 창을 새로 고친 뒤에는 연 창을 직접 붙잡고 있지 않으므로, 닫으라는
+    // 말도 함께 보냅니다.
+    channelRef.current?.postMessage({
+      type: "close-display",
+    } satisfies DisplayMessage);
     displayWindowRef.current?.close();
     displayWindowRef.current = null;
     setOperationNotice("");
-  };
-
-  const enterFullscreen = async () => {
-    try {
-      await stageRef.current?.requestFullscreen();
-      setOperationNotice("");
-    } catch {
-      setOperationNotice("전체 화면을 시작하지 못했습니다.");
-    }
   };
 
   const enterDisplayFullscreen = async () => {
@@ -1378,7 +1519,6 @@ export function PresenceArtwork({
           engine={engine}
           settings={settings}
           order={order}
-          rawPresent={rawPresent}
           displayOnly
         />
         {showDisplayPrompt && (
@@ -1415,46 +1555,65 @@ export function PresenceArtwork({
     );
   }
 
-  const phaseDetail =
-    engine.phase === "warming"
-      ? `${formatSeconds(engine.presenceRunMs)} / ${settings.warmupSeconds}초`
-      : engine.phase === "cooldown"
-        ? `${formatSeconds(engine.cooldownRemainingMs)} 남음`
-        : engine.phase === "transitioning"
-          ? `${Math.round(getTransitionProgress(engine, timing) * 100)}%`
-          : `${Math.round(chargeProgress * 100)}%`;
+  const displayOpen = displaySize !== null;
+  const failed = failure !== null;
+  const summary = summarizeOperation({
+    inputMode,
+    mediaReady,
+    failed,
+    displayOpen,
+    engine,
+    settings,
+  });
+  const health = describeHealth({
+    inputMode,
+    mediaReady,
+    failed,
+    headroom,
+    background: {
+      enabled: settings.backgroundOccupiedPercent > 0,
+      ready: background.ready,
+      relearning: background.relearning,
+      coverage: background.coverage,
+    },
+    displayOpen,
+  });
+  const query = verseQuery.trim();
+  const nextPosition = (engine.orderIndex + 1) % Math.max(1, order.length);
+  const listedVerses = order
+    .map((verseIndex, position) => ({ verse: VERSES[verseIndex], position }))
+    .filter(
+      ({ verse }) =>
+        verse &&
+        (query === "" ||
+          verse.reference.includes(query) ||
+          verse.text.includes(query)),
+    );
 
   return (
     <main className="control-shell">
       <header className="app-header">
-        <div className="brand-lockup">
-          <span>{ARTWORK_META.title}</span>
-          <p>{ARTWORK_META.subtitle}</p>
-        </div>
-        <div className="header-actions">
-          <button
-            className="button-quiet"
-            type="button"
-            onClick={enterFullscreen}
-          >
-            미리보기 전체 화면
-          </button>
+        <strong className="brand">{ARTWORK_META.title}</strong>
+        <OperatorTabs current={tab} onSelect={setTab} />
+        {displayOpen ? (
           <button
             className="button-quiet"
             type="button"
             onClick={closeDisplayWindow}
+            data-testid="close-display"
           >
             관객용 화면 닫기
           </button>
+        ) : (
           <button
             className="button-primary"
             type="button"
             onClick={openDisplayWindow}
             data-testid="open-display"
           >
-            세로 화면에 관객용 열기
+            관객용 화면 열기
           </button>
-        </div>
+        )}
       </header>
       {operationNotice && (
         <p className="operation-notice" role="alert">
@@ -1463,65 +1622,99 @@ export function PresenceArtwork({
       )}
 
       <div className="workspace">
-        <section className="preview-column">
-          <div className="stage-wrap is-portrait-preview" ref={stageRef}>
-            <ArtworkStage
-              engine={engine}
-              settings={settings}
-              order={order}
-              rawPresent={rawPresent}
-            />
+        {/* 어느 탭에 있든 관객이 보는 모습과 점검 항목은 늘 보입니다. */}
+        <aside className="overview" aria-label="지금 상태">
+          <div
+            className="stage-wrap"
+            style={{ "--preview-aspect": previewAspect } as CSSProperties}
+          >
+            <ArtworkStage engine={engine} settings={settings} order={order} />
           </div>
+          <div className="overview-next">
+            <button
+              type="button"
+              className="button-outline"
+              onClick={() =>
+                setEngine((current) => forceNextVerse(current, order.length))
+              }
+              data-testid="force-next"
+            >
+              다음 말씀으로 넘기기
+            </button>
+            <small>누르면 관객용 화면이 바로 바뀌어요</small>
+          </div>
+          <HealthList items={health} />
+        </aside>
 
-          <div className="preview-status" aria-live="polite">
-            <div
-              className={`phase-dot phase-${engine.phase}`}
-              aria-hidden="true"
-            />
-            <div>
-              <span>현재 상태</span>
-              <b>{PHASE_LABEL[engine.phase]}</b>
+        <div className={`work-area is-${tab}`}>
+          {tab === "live" && (
+            <div className={`live-summary is-${summary.tone}`} aria-live="polite">
+              <h1>{summary.title}</h1>
+              <p>{summary.detail}</p>
             </div>
-            <strong>{phaseDetail}</strong>
-          </div>
-        </section>
+          )}
 
-        <aside className="control-panel" aria-label="작품 제어판">
-          <section className="panel-section">
-            <div className="section-heading">
-              <div>
-                <span>01</span>
-                <h2>입력 선택</h2>
+          {failure && (
+              <div
+                className={`failure-note ${failure.recovering ? "is-recovering" : ""}`}
+                role="alert"
+              >
+                <strong>{failure.title}</strong>
+                <p>{failure.action}</p>
+                {failure.detail && (
+                  <details>
+                    <summary>기술 정보</summary>
+                    <code>{failure.detail}</code>
+                  </details>
+                )}
               </div>
-              <small>영상은 저장되지 않습니다</small>
-            </div>
+            )}
 
-            <div className="mode-tabs" role="group" aria-label="입력 방식">
-              <button
-                type="button"
-                className={inputMode === "manual" ? "is-active" : ""}
-                onClick={selectManualMode}
-                data-testid="mode-manual"
-              >
-                수동
-              </button>
-              <button
-                type="button"
-                className={inputMode === "video" ? "is-active" : ""}
-                onClick={() => fileInputRef.current?.click()}
-                data-testid="mode-video"
-              >
-                녹화 영상
-              </button>
-              <button
-                type="button"
-                className={inputMode === "camera" ? "is-active" : ""}
-                onClick={() => startCamera()}
-                data-testid="mode-camera"
-              >
-                카메라
-              </button>
-            </div>
+          {/*
+            영상은 어느 탭에서나 같은 요소로 남아 있어야 합니다. 탭을 옮길
+            때 새로 그리면 카메라 연결이 끊겨 작품이 멈춥니다. 말씀 탭에서는
+            지우지 않고 보이지 않게만 합니다.
+          */}
+          <section
+            className={`camera-area ${tab === "verses" ? "visually-hidden" : ""}`}
+            aria-label="카메라"
+            aria-hidden={tab === "verses" ? "true" : undefined}
+            inert={tab === "verses"}
+          >
+            {tab === "setup" && (
+              <>
+                <h1>카메라와 자리</h1>
+                <div className="segmented" role="group" aria-label="입력 방식">
+                  <button
+                    type="button"
+                    className={inputMode === "camera" ? "is-active" : ""}
+                    aria-pressed={inputMode === "camera"}
+                    onClick={() => startCamera()}
+                    data-testid="mode-camera"
+                  >
+                    카메라
+                  </button>
+                  <button
+                    type="button"
+                    className={inputMode === "video" ? "is-active" : ""}
+                    aria-pressed={inputMode === "video"}
+                    onClick={() => fileInputRef.current?.click()}
+                    data-testid="mode-video"
+                  >
+                    녹화 영상
+                  </button>
+                  <button
+                    type="button"
+                    className={inputMode === "manual" ? "is-active" : ""}
+                    aria-pressed={inputMode === "manual"}
+                    onClick={selectManualMode}
+                    data-testid="mode-manual"
+                  >
+                    수동 시험
+                  </button>
+                </div>
+              </>
+            )}
 
             <input
               ref={fileInputRef}
@@ -1530,6 +1723,7 @@ export function PresenceArtwork({
               className="visually-hidden"
               onChange={handleVideoFile}
               aria-label="테스트 영상 선택"
+              tabIndex={-1}
             />
 
             <div className="input-preview">
@@ -1563,7 +1757,21 @@ export function PresenceArtwork({
                 }}
               />
 
-              {inputMode === "manual" && (
+              {inputMode === "manual" && tab === "live" && (
+                <div className="camera-off">
+                  <button
+                    type="button"
+                    className="button-primary"
+                    onClick={() => startCamera()}
+                    data-testid="start-camera"
+                  >
+                    카메라 켜기
+                  </button>
+                  <small>영상은 저장하거나 밖으로 보내지 않아요</small>
+                </div>
+              )}
+
+              {inputMode === "manual" && tab !== "live" && (
                 <button
                   type="button"
                   className={`manual-presence ${
@@ -1593,7 +1801,8 @@ export function PresenceArtwork({
                       key={`${index}-${person.score}`}
                       style={detectionBoxStyle(person)}
                     >
-                      person {Math.round(person.score * 100)}%
+                      사람 {Math.round(person.score * 100)}%
+                      {servedPeople[index] ? " · 말씀 받음" : ""}
                     </span>
                   ))}
                 </div>
@@ -1615,8 +1824,11 @@ export function PresenceArtwork({
 
                 이 층은 미리보기 안에서 마지막에 와야 합니다. 안내 문구가
                 뒤에 오면 불투명한 배경이 그려 둔 구역을 덮어 버립니다.
+
+                전시 중에 스치듯 눌러 구역이 바뀌지 않도록 맞추기에서만
+                그릴 수 있습니다.
               */}
-              {inputMode !== "manual" && (
+              {inputMode !== "manual" && tab === "setup" && (
                 <div
                   className="region-picker"
                   role="button"
@@ -1676,25 +1888,77 @@ export function PresenceArtwork({
                   )}
                 </div>
               )}
+              {inputMode !== "manual" &&
+                tab === "live" &&
+                !isFullRegion(region) && (
+                  <span
+                    className="region-box"
+                    style={regionBoxStyle(region)}
+                    aria-hidden="true"
+                  />
+                )}
             </div>
 
-            {inputMode !== "manual" && (
-              <p className="media-caption">
-                {isFullRegion(region)
-                  ? "미리보기에서 관객이 서는 자리를 끌어서 지정하면, 그 구역만 잘라 AI에 넘겨 인식이 정확해집니다."
-                  : `감지 구역 지정됨 · 이 구역만 봅니다 (사람이 약 ${regionZoom(
-                      region,
-                    ).toFixed(1)}배 크게 보입니다)`}
-              </p>
+            <div className="detection-summary">
+              <span>
+                <i className={rawPresent ? "is-on" : ""} aria-hidden="true" />
+                {inputMode === "manual"
+                  ? `수동 입력 · ${manualPresent ? "있음" : "없음"}`
+                  : `사람 ${peopleCount}명${
+                      movingTracks > 0 ? ` · 지나가는 중 ${movingTracks}` : ""
+                    }${
+                      pendingTracks > 0 ? ` · 확인 중 ${pendingTracks}` : ""
+                    }`}
+              </span>
+              <span>
+                {inputMode === "manual"
+                  ? "AI 미사용"
+                  : `AI ${
+                      modelStatus === "ready"
+                        ? `준비됨${activeDelegate ? ` · ${activeDelegate}` : ""}`
+                        : modelStatus === "loading"
+                          ? "불러오고 속도 재는 중"
+                          : modelStatus === "error"
+                            ? "오류"
+                            : "대기"
+                    }`}
+              </span>
+            </div>
+
+            {tab === "setup" && inputMode !== "manual" && (
+              <>
+                <p className="media-caption">
+                  {isFullRegion(region)
+                    ? "영상 위를 끌어서 관객이 서는 자리를 정하세요. 그 자리만 크게 봐서 더 잘 알아봐요."
+                    : `정한 자리만 보고 있어요. 사람이 약 ${regionZoom(
+                        region,
+                      ).toFixed(1)}배 크게 보여요.`}
+                </p>
+                {inputMode === "video" && videoName && (
+                  <p className="media-caption">재생 중 · {videoName}</p>
+                )}
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="button-outline"
+                    onClick={relearnBackground}
+                  >
+                    빈 배경 다시 기억하기
+                  </button>
+                  {!isFullRegion(region) && (
+                    <button
+                      type="button"
+                      className="button-outline"
+                      onClick={() => setRegion(FULL_REGION)}
+                    >
+                      화면 전체로 되돌리기
+                    </button>
+                  )}
+                </div>
+              </>
             )}
 
-            {inputMode === "video" && videoName && (
-              <p className="media-caption" title={videoName}>
-                재생 중 · {videoName}
-              </p>
-            )}
-
-            {inputMode === "camera" && cameraDevices.length > 0 && (
+            {tab === "setup" && inputMode === "camera" && cameraDevices.length > 0 && (
               <label className="camera-select">
                 <span>사용할 카메라</span>
                 <select
@@ -1713,23 +1977,9 @@ export function PresenceArtwork({
               </label>
             )}
 
-            {failure && (
-              <div
-                className={`failure-note ${failure.recovering ? "is-recovering" : ""}`}
-                role="alert"
-              >
-                <strong>{failure.title}</strong>
-                <p>{failure.action}</p>
-                {failure.detail && (
-                  <details>
-                    <summary>기술 정보</summary>
-                    <code>{failure.detail}</code>
-                  </details>
-                )}
-              </div>
-            )}
-
-            {inputMode !== "manual" && diagnostics && (
+            {tab === "setup" && inputMode !== "manual" && diagnostics && (
+              <details className="setting-group">
+                <summary>자세한 수치</summary>
               <div className="detection-diagnostics" aria-live="polite">
                 <p>
                   <b>AI가 찾은 후보</b>
@@ -1764,6 +2014,22 @@ export function PresenceArtwork({
                   <span>{diagnostics.rejectedByIgnoreZone}개</span>
                 </p>
                 <p>
+                  <b>이 노트북에 맞춘 모델</b>
+                  <span>
+                    {laptopFit?.model
+                      ? describeFit(laptopFit.model, laptopFit.benchmarks)
+                      : "아직 없음"}
+                  </span>
+                </p>
+                <p>
+                  <b>지금 인식 주기</b>
+                  <span>
+                    {activeIntervalMs}ms
+                    {activeIntervalMs > settings.detectionIntervalMs &&
+                      " · 느려서 자동으로 늘림"}
+                  </span>
+                </p>
+                <p>
                   <b>한 번 인식에 걸리는 시간</b>
                   <span>
                     {inferenceTiming.samples === 0
@@ -1780,7 +2046,7 @@ export function PresenceArtwork({
                     {inferenceTiming.samples >= 5 &&
                       ` · 주기의 ${Math.round(
                         (inferenceTiming.average /
-                          Math.max(1, settings.detectionIntervalMs)) *
+                          Math.max(1, activeIntervalMs)) *
                           100,
                       )}%`}
                   </span>
@@ -1811,7 +2077,7 @@ export function PresenceArtwork({
                 </p>
                 <small>
                   {diagnostics.rawCount === 0
-                    ? "AI가 사람을 아예 찾지 못하고 있습니다. 카메라에 상반신이나 전신이 보이게 하세요. 얼굴만 화면을 가득 채우면 사람으로 잡히지 않습니다."
+                    ? "지금은 사람이 보이지 않습니다. 앞에 사람이 있는데도 0개라면 카메라에 상반신이나 전신이 보이게 하세요. 얼굴만 화면을 가득 채우면 사람으로 잡히지 않습니다."
                     : diagnostics.rejectedByScore > 0
                       ? `찾기는 했지만 확률이 낮아 제외됩니다. 인식 신뢰도를 ${Math.max(
                           0.2,
@@ -1827,122 +2093,86 @@ export function PresenceArtwork({
                             ? "찾기는 했지만 사람 모양이 아니라고 판단했습니다."
                             : "정상적으로 사람을 추적하고 있습니다."}
                 </small>
-                {headroom.level !== "unknown" && headroom.level !== "fine" && (
+                {headroom.level !== "unknown" &&
+                  headroom.level !== "fine" &&
+                  // 자동으로 늘린 주기를 되돌리는 중에는 운영자가 할 일이 없습니다.
+                  !(
+                    headroom.level === "roomy" &&
+                    activeIntervalMs > settings.detectionIntervalMs
+                  ) && (
                   <small className={`headroom-note is-${headroom.level}`}>
                     {headroom.action}
                   </small>
                 )}
-                <div className="ignore-zone-actions">
-                  {!isFullRegion(region) && (
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => setRegion(FULL_REGION)}
-                    >
-                      감지 구역을 화면 전체로 되돌리기
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => setIgnoreZones(people)}
-                    disabled={people.length === 0}
-                  >
-                    지금 잡힌 {people.length}개를 사람 아님으로 등록
-                  </button>
-                  {ignoreZones.length > 0 && (
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => setIgnoreZones([])}
-                    >
-                      등록 {ignoreZones.length}개 지우기
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => {
-                      backgroundRef.current = createBackgroundState();
-                      backgroundHeldRef.current = false;
-                      setBackground({
-                        coverage: 0,
-                        occupied: false,
-                        relearning: false,
-                        ready: false,
-                      });
-                    }}
-                  >
-                    지금 화면을 빈 배경으로 기억
-                  </button>
-                </div>
               </div>
+              </details>
             )}
-
-            <div className="detection-summary">
-              <span>
-                <i className={rawPresent ? "is-on" : ""} aria-hidden="true" />
-                {inputMode === "manual"
-                  ? `수동 입력 · ${manualPresent ? "있음" : "없음"}`
-                  : `사람 ${peopleCount}명${
-                      movingTracks > 0 ? ` · 지나가는 중 ${movingTracks}` : ""
-                    }${
-                      pendingTracks > 0 ? ` · 확인 중 ${pendingTracks}` : ""
-                    }`}
-              </span>
-              <span>
-                {inputMode === "manual"
-                  ? "AI 미사용"
-                  : `AI ${
-                      modelStatus === "ready"
-                        ? `준비됨${activeDelegate ? ` · ${activeDelegate}` : ""}`
-                        : modelStatus === "loading"
-                          ? "불러오는 중"
-                          : modelStatus === "error"
-                            ? "오류"
-                            : "대기"
-                    }`}
-              </span>
-            </div>
           </section>
 
-          <section className="panel-section">
-            <div className="section-heading">
-              <div>
-                <span>02</span>
-                <h2>반응 흐름</h2>
-              </div>
-              <small>현재 설정은 자동 저장</small>
-            </div>
+          {tab === "live" && (
+            <>
+              {inputMode !== "manual" && (
+                <section className="quick-fixes" aria-label="문제가 보일 때">
+                  <div>
+                    <p>사람이 아닌 것을 사람으로 봐요</p>
+                    {ignoreZones.length > 0 ? (
+                      <button
+                        type="button"
+                        className="button-outline"
+                        onClick={() => setIgnoreZones([])}
+                      >
+                        무시한 {ignoreZones.length}개 되돌리기
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="button-outline"
+                        onClick={() => setIgnoreZones(people)}
+                        disabled={people.length === 0}
+                      >
+                        지금 잡힌 것 무시하기
+                      </button>
+                    )}
+                  </div>
+                  <div>
+                    <p>조명이나 자리가 바뀌었어요</p>
+                    <button
+                      type="button"
+                      className="button-outline"
+                      onClick={relearnBackground}
+                    >
+                      빈 배경 다시 기억하기
+                    </button>
+                  </div>
+                  <div>
+                    <p>서 있는데 반응이 없어요</p>
+                    <button
+                      type="button"
+                      className="button-outline"
+                      onClick={() => setTab("setup")}
+                    >
+                      인식 맞추러 가기
+                    </button>
+                  </div>
+                </section>
+              )}
+              <FlowSteps steps={describeFlow(engine, settings)} />
+            </>
+          )}
 
-            <div className="flow-meter">
-              <span style={{ width: `${chargeProgress * 100}%` }} />
-            </div>
-            <div className="flow-summary">
-              <div>
-                <span>머무름 누적</span>
-                <b>
-                  {formatSeconds(engine.chargeMs)} /{" "}
-                  {settings.requiredPresenceSeconds}초
-                </b>
+          {tab === "setup" && (
+            <section className="settings-area" aria-label="반응 시간">
+              <div className="area-heading">
+                <h2>반응 시간</h2>
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => setSettings(BASE_SETTINGS)}
+                >
+                  모두 기본값으로
+                </button>
               </div>
-              <div>
-                <span>변경 후 대기</span>
-                <b>{settings.cooldownSeconds}초</b>
-              </div>
-            </div>
-
-            <details className="settings-details">
-              <summary>시간과 감도 조절</summary>
               <div className="settings-list">
-                <RangeSetting
-                  label="사람 확인"
-                  hint="짧게 지나가는 사람은 반응하지 않게 합니다."
-                  value={settings.warmupSeconds}
-                  {...SETTING_LIMITS.warmupSeconds}
-                  unit="초"
-                  onChange={(value) => updateSetting("warmupSeconds", value)}
-                />
                 <RangeSetting
                   label="필요한 머무름"
                   hint="이 시간이 누적되면 다음 말씀이 시작됩니다."
@@ -1952,6 +2182,14 @@ export function PresenceArtwork({
                   onChange={(value) =>
                     updateSetting("requiredPresenceSeconds", value)
                   }
+                />
+                <RangeSetting
+                  label="쉬는 시간"
+                  hint="말씀을 받은 사람이 읽는 시간입니다. 그 사람이 떠나면 바로 끝나고 다음 사람을 받습니다."
+                  value={settings.cooldownSeconds}
+                  {...SETTING_LIMITS.cooldownSeconds}
+                  unit="초"
+                  onChange={(value) => updateSetting("cooldownSeconds", value)}
                 />
                 <RangeSetting
                   label="전환 시간"
@@ -1964,31 +2202,37 @@ export function PresenceArtwork({
                   }
                 />
                 <RangeSetting
-                  label="쉬는 시간"
-                  hint="사람이 계속 있어도 곧바로 다시 바뀌지 않습니다."
-                  value={settings.cooldownSeconds}
-                  {...SETTING_LIMITS.cooldownSeconds}
+                  label="사람 확인"
+                  hint="짧게 지나가는 사람은 반응하지 않게 합니다."
+                  value={settings.warmupSeconds}
+                  {...SETTING_LIMITS.warmupSeconds}
                   unit="초"
-                  onChange={(value) => updateSetting("cooldownSeconds", value)}
+                  onChange={(value) => updateSetting("warmupSeconds", value)}
                 />
                 <RangeSetting
-                  label="떠난 뒤 감소 속도"
+                  label="한 사람당 말씀 수"
                   hint={
-                    settings.absenceDecayRate <= 0
-                      ? "사람이 떠나도 누적된 머무름을 그대로 유지합니다."
-                      : `사람이 떠나면 누적된 머무름이 약 ${Math.round(
-                          settings.requiredPresenceSeconds /
-                            settings.absenceDecayRate,
-                        )}초에 걸쳐 사라집니다.`
+                    settings.versesPerPerson === 0
+                      ? "제한 없이 계속 넘어갑니다. 한 사람이 오래 서 있으면 말씀이 끝없이 바뀝니다."
+                      : `한 사람이 말씀을 ${settings.versesPerPerson}개 받으면 계속 서 있어도 더 바뀌지 않습니다. 옆에 새로 선 사람은 자기 말씀을 받습니다.`
                   }
-                  value={settings.absenceDecayRate}
-                  {...SETTING_LIMITS.absenceDecayRate}
-                  unit=""
-                  onChange={(value) => updateSetting("absenceDecayRate", value)}
+                  value={settings.versesPerPerson}
+                  {...SETTING_LIMITS.versesPerPerson}
+                  unit="개"
+                  onChange={(value) =>
+                    updateSetting("versesPerPerson", value)
+                  }
                 />
+              </div>
+              <div>
+                <SettingGroup title="사람을 알아보는 기준">
                 <RangeSetting
                   label="인식 신뢰도"
-                  hint="새로 나타난 사람을 인정하는 기준입니다. 오인식이 많으면 높이세요."
+                  hint={
+                    settings.detectionConfidence >= 0.43
+                      ? "너무 높습니다. 카메라를 등지고 선 관객을 놓칠 수 있으니 0.43보다 낮게 두세요."
+                      : "새로 나타난 사람을 인정하는 기준입니다. 오인식이 있으면 확정에 필요한 횟수부터 올리세요."
+                  }
                   value={settings.detectionConfidence}
                   {...SETTING_LIMITS.detectionConfidence}
                   unit=""
@@ -2007,7 +2251,7 @@ export function PresenceArtwork({
                 <RangeSetting
                   label="확정에 필요한 횟수"
                   hint={`같은 자리에서 이만큼 반복해 보여야 사람으로 봅니다. 약 ${(
-                    (settings.confirmHits * settings.detectionIntervalMs) /
+                    (settings.confirmHits * activeIntervalMs) /
                     1000
                   ).toFixed(1)}초가 걸립니다. 사물 오인식이 있으면 올리세요.`}
                   value={settings.confirmHits}
@@ -2023,6 +2267,32 @@ export function PresenceArtwork({
                   unit="회"
                   onChange={(value) => updateSetting("maxMisses", value)}
                 />
+                <RangeSetting
+                  label="최소 사람 크기"
+                  hint="멀리 있는 작은 사람도 인식하려면 낮추세요."
+                  value={toPercent(settings.minimumPersonArea)}
+                  min={toPercent(SETTING_LIMITS.minimumPersonArea.min)}
+                  max={toPercent(SETTING_LIMITS.minimumPersonArea.max)}
+                  step={toPercent(SETTING_LIMITS.minimumPersonArea.step)}
+                  unit="%"
+                  onChange={(value) =>
+                    updateSetting("minimumPersonArea", value / 100)
+                  }
+                />
+                <RangeSetting
+                  label="최대 사람 크기"
+                  hint="이보다 큰 것은 사람으로 보지 않습니다. 관객이 렌즈를 가리거나 바짝 붙었을 때 반응하지 않게 합니다."
+                  value={toPercent(settings.maximumPersonArea)}
+                  min={toPercent(SETTING_LIMITS.maximumPersonArea.min)}
+                  max={toPercent(SETTING_LIMITS.maximumPersonArea.max)}
+                  step={toPercent(SETTING_LIMITS.maximumPersonArea.step)}
+                  unit="%"
+                  onChange={(value) =>
+                    updateSetting("maximumPersonArea", value / 100)
+                  }
+                />
+                </SettingGroup>
+                <SettingGroup title="머무름으로 보는 기준">
                 <RangeSetting
                   label="머무름 판정 횟수"
                   hint={`이만큼(약 ${(
@@ -2049,43 +2319,22 @@ export function PresenceArtwork({
                   }
                 />
                 <RangeSetting
-                  label="최소 사람 크기"
-                  hint="멀리 있는 작은 사람도 인식하려면 낮추세요."
-                  value={toPercent(settings.minimumPersonArea)}
-                  min={toPercent(SETTING_LIMITS.minimumPersonArea.min)}
-                  max={toPercent(SETTING_LIMITS.minimumPersonArea.max)}
-                  step={toPercent(SETTING_LIMITS.minimumPersonArea.step)}
-                  unit="%"
-                  onChange={(value) =>
-                    updateSetting("minimumPersonArea", value / 100)
-                  }
-                />
-                <RangeSetting
-                  label="최대 사람 크기"
-                  hint="이보다 큰 것은 사람으로 보지 않습니다. 관객이 렌즈를 가리거나 바짝 붙었을 때 반응하지 않게 합니다."
-                  value={toPercent(settings.maximumPersonArea)}
-                  min={toPercent(SETTING_LIMITS.maximumPersonArea.min)}
-                  max={toPercent(SETTING_LIMITS.maximumPersonArea.max)}
-                  step={toPercent(SETTING_LIMITS.maximumPersonArea.step)}
-                  unit="%"
-                  onChange={(value) =>
-                    updateSetting("maximumPersonArea", value / 100)
-                  }
-                />
-                <RangeSetting
-                  label="한 관객당 말씀 수"
+                  label="떠난 뒤 감소 속도"
                   hint={
-                    settings.maxVersesPerVisit === 0
-                      ? "제한 없이 계속 넘어갑니다. 한 사람이 오래 서 있으면 말씀이 끝없이 바뀝니다."
-                      : `한 사람이 떠나기 전까지 ${settings.maxVersesPerVisit}개까지만 넘깁니다. 다 넘기면 기다리고, 사람이 떠나면 다시 반응합니다.`
+                    settings.absenceDecayRate <= 0
+                      ? "사람이 떠나도 누적된 머무름을 그대로 유지합니다."
+                      : `사람이 떠나면 누적된 머무름이 약 ${Math.round(
+                          settings.requiredPresenceSeconds /
+                            settings.absenceDecayRate,
+                        )}초에 걸쳐 사라집니다.`
                   }
-                  value={settings.maxVersesPerVisit}
-                  {...SETTING_LIMITS.maxVersesPerVisit}
-                  unit="개"
-                  onChange={(value) =>
-                    updateSetting("maxVersesPerVisit", value)
-                  }
+                  value={settings.absenceDecayRate}
+                  {...SETTING_LIMITS.absenceDecayRate}
+                  unit=""
+                  onChange={(value) => updateSetting("absenceDecayRate", value)}
                 />
+                </SettingGroup>
+                <SettingGroup title="배경과 인식 속도">
                 <RangeSetting
                   label="배경 점유 기준"
                   hint={
@@ -2112,7 +2361,7 @@ export function PresenceArtwork({
                 />
                 <RangeSetting
                   label="인식 주기"
-                  hint="낮추면 반응이 빨라지고, 높이면 노트북 부하가 줄어듭니다."
+                  hint="낮추면 반응이 빨라지고, 높이면 노트북 부하가 줄어듭니다. 노트북이 느리면 이 값보다 길게 자동으로 늘어납니다."
                   value={settings.detectionIntervalMs}
                   {...SETTING_LIMITS.detectionIntervalMs}
                   unit="ms"
@@ -2120,120 +2369,100 @@ export function PresenceArtwork({
                     updateSetting("detectionIntervalMs", value)
                   }
                 />
+                </SettingGroup>
               </div>
+            </section>
+          )}
+
+          {tab === "verses" && (
+            <section className="verses-area" aria-label="말씀 순서">
+              <div className="area-heading">
+                <div>
+                  <h1>말씀 {VERSES.length}개</h1>
+                  <p>말씀을 누르면 다음 차례가 돼요. 지금 화면은 그대로예요.</p>
+                </div>
+                <div className="segmented" role="group" aria-label="순서 방식">
+                  <button
+                    type="button"
+                    className={orderMode === "shuffled" ? "is-active" : ""}
+                    aria-pressed={orderMode === "shuffled"}
+                    onClick={shuffleOrder}
+                    data-testid="order-shuffle"
+                  >
+                    무작위로 섞기
+                  </button>
+                  <button
+                    type="button"
+                    className={orderMode === "sequential" ? "is-active" : ""}
+                    aria-pressed={orderMode === "sequential"}
+                    onClick={resetOrder}
+                    data-testid="order-sequential"
+                  >
+                    넣은 순서대로
+                  </button>
+                </div>
+              </div>
+
+              <label className="verse-search">
+                <span>말씀 찾기</span>
+                <input
+                  type="search"
+                  value={verseQuery}
+                  onChange={(event) => setVerseQuery(event.target.value)}
+                  placeholder="요한복음, 생명, 은혜"
+                />
+              </label>
+
+              {listedVerses.length === 0 && (
+                <p className="media-caption">
+                  찾는 말씀이 없어요. 다른 낱말로 찾아보세요.
+                </p>
+              )}
+              <ol
+                className="order-list"
+                data-testid="order-list"
+                ref={verseListRef}
+              >
+                {listedVerses.map(({ verse, position }) => {
+                  const isCurrent = position === engine.orderIndex;
+                  const isNext = position === nextPosition;
+                  return (
+                    <li key={verse.id}>
+                      <button
+                        type="button"
+                        className={isCurrent ? "is-current" : ""}
+                        aria-current={isCurrent ? "true" : undefined}
+                        onClick={() => showNext(position)}
+                        disabled={isCurrent}
+                      >
+                        <b>{position + 1}</b>
+                        <span>
+                          <strong>{verse.reference}</strong>
+                          <small>{verse.text}</small>
+                        </span>
+                        <em className={isCurrent || isNext ? "" : "is-hint"}>
+                          {isCurrent
+                            ? "지금 보이는 말씀"
+                            : isNext
+                              ? "다음 차례"
+                              : "다음에 보여주기"}
+                        </em>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
               <button
                 type="button"
                 className="text-button"
-                onClick={() => setSettings(BASE_SETTINGS)}
+                onClick={resetFlow}
+                data-testid="reset-flow"
               >
-                기본값으로 되돌리기
+                첫 말씀부터 다시 시작하기
               </button>
-            </details>
-          </section>
-
-          <section className="panel-section">
-            <div className="section-heading">
-              <div>
-                <span>03</span>
-                <h2>말씀 순서</h2>
-              </div>
-              <small>{VERSES.length}개</small>
-            </div>
-
-            <div className="order-tabs" role="group" aria-label="순서 방식">
-              <button
-                type="button"
-                className={orderMode === "shuffled" ? "is-active" : ""}
-                onClick={shuffleOrder}
-                data-testid="order-shuffle"
-              >
-                무작위로 섞기
-              </button>
-              <button
-                type="button"
-                className={orderMode === "sequential" ? "is-active" : ""}
-                onClick={resetOrder}
-                data-testid="order-sequential"
-              >
-                성경 순서대로
-              </button>
-            </div>
-            <p className="order-hint">
-              {orderMode === "shuffled"
-                ? "무작위 순서입니다. 다시 누르면 새로 섞이고, 아래에서 직접 옮길 수도 있습니다."
-                : "말씀을 넣은 순서 그대로 재생합니다."}
-            </p>
-
-            <ol className="order-list" data-testid="order-list">
-              {order.map((verseIndex, position) => {
-                const verse = VERSES[verseIndex];
-                if (!verse) return null;
-                const isCurrent = position === engine.orderIndex;
-                return (
-                  <li
-                    key={verse.id}
-                    className={isCurrent ? "is-current" : ""}
-                    aria-current={isCurrent ? "true" : undefined}
-                  >
-                    <b>{String(position + 1).padStart(3, "0")}</b>
-                    <button
-                      type="button"
-                      className="order-jump"
-                      onClick={() => jumpToPosition(position)}
-                      title="이 말씀으로 바로 넘기기"
-                    >
-                      <strong>{verse.reference}</strong>
-                      <small>{verse.text}</small>
-                    </button>
-                    <span className="order-move">
-                      <button
-                        type="button"
-                        onClick={() => moveVerse(position, -1)}
-                        disabled={position === 0}
-                        aria-label={`${verse.reference} 위로`}
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => moveVerse(position, 1)}
-                        disabled={position === order.length - 1}
-                        aria-label={`${verse.reference} 아래로`}
-                      >
-                        ↓
-                      </button>
-                    </span>
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-
-          <section className="panel-section panel-actions">
-            <button
-              type="button"
-              className="button-quiet"
-              onClick={() => {
-                setEngine(createPresenceEngine());
-                setManualPresent(false);
-                updateRawPresence(false);
-              }}
-              data-testid="reset-flow"
-            >
-              처음부터
-            </button>
-            <button
-              type="button"
-              className="button-outline"
-              onClick={() =>
-                setEngine((current) => forceNextVerse(current, order.length))
-              }
-              data-testid="force-next"
-            >
-              다음 말씀 미리보기
-            </button>
-          </section>
-        </aside>
+            </section>
+          )}
+        </div>
       </div>
     </main>
   );

@@ -74,6 +74,21 @@ export function moveOrderItem(
 }
 
 /**
+ * 고른 말씀을 지금 보이는 말씀 바로 다음 차례로 옮깁니다. 지금 말씀이
+ * 목록의 마지막이면 다음 차례는 맨 앞입니다.
+ */
+export function queueNext(
+  order: number[],
+  from: number,
+  current: number,
+): number[] {
+  if (from === current || order.length < 2) return order;
+  if (current === order.length - 1) return moveOrderItem(order, from, 0);
+  // 앞에 있던 것을 빼면 지금 말씀이 한 칸 당겨집니다.
+  return moveOrderItem(order, from, from < current ? current : current + 1);
+}
+
+/**
  * 순서를 바꾼 뒤에도 지금 보이는 구절을 그대로 유지하기 위해, 그 구절이
  * 옮겨간 자리를 찾습니다. 없으면 0으로 돌아갑니다.
  */

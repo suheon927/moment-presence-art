@@ -49,10 +49,10 @@ test("표본이 적으면 판단을 미룬다", () => {
   assert.equal(note.level, "unknown");
 });
 
-test("여유가 많으면 더 무거운 모델도 된다고 알려준다", () => {
+test("여유가 많으면 더 자주 볼 수 있다고 알려준다", () => {
   const note = describeHeadroom(feed(Array(30).fill(40)), 180);
   assert.equal(note.level, "roomy");
-  assert.match(note.action, /무거운 모델/);
+  assert.match(note.action, /더 자주/);
 });
 
 test("주기의 절반을 넘으면 적당, 85%를 넘으면 빠듯", () => {
@@ -60,12 +60,12 @@ test("주기의 절반을 넘으면 적당, 85%를 넘으면 빠듯", () => {
   assert.equal(describeHeadroom(feed(Array(60).fill(165)), 180).level, "tight");
 });
 
-test("주기를 넘기면 얼마로 올려야 하는지 숫자로 알려준다", () => {
+test("주기를 넘기면 걸린 시간과 할 일을 알려준다", () => {
   const note = describeHeadroom(feed(Array(80).fill(250)), 180);
   assert.equal(note.level, "over");
   assert.match(note.action, /250ms/);
-  // 250 × 1.4 = 350 → 10 단위로 올림
-  assert.match(note.action, /350ms 이상/);
+  assert.match(note.action, /자동으로 늘어납니다/);
+  assert.match(note.action, /전원/);
 });
 
 test("인식 주기가 0이어도 계산이 깨지지 않는다", () => {

@@ -30,7 +30,7 @@ export const SETTING_LIMITS: Record<keyof ArtworkSettings, SettingLimit> = {
   settleFrames: { min: 1, max: 20, step: 1 },
   settleRadius: { min: 0.02, max: 0.5, step: 0.01 },
   maximumPersonArea: { min: 0.1, max: 1, step: 0.05 },
-  maxVersesPerVisit: { min: 0, max: 30, step: 1 },
+  versesPerPerson: { min: 0, max: 30, step: 1 },
   backgroundDiffThreshold: { min: 4, max: 70, step: 1 },
   backgroundOccupiedPercent: { min: 0, max: 30, step: 0.5 },
 };
@@ -93,5 +93,4 @@ export const toTiming = (settings: ArtworkSettings): PresenceTiming => ({
   cooldownMs: settings.cooldownSeconds * 1000,
   absenceGraceMs: settings.absenceGraceSeconds * 1000,
   absenceDecayRate: settings.absenceDecayRate,
-  maxVersesPerVisit: settings.maxVersesPerVisit,
 });

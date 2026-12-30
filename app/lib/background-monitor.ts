@@ -49,7 +49,7 @@ const WARMUP_FRAMES = 8;
  * - 두고 간 물건: 2~3분이면 배경으로 흡수됩니다.
  *
  * 전시에서 2분을 꼼짝없이 서 있는 관객은 드물고, 그런 경우에도
- * `한 관객당 말씀 수` 상한이 이미 작품을 멈춰 둡니다.
+ * `한 사람당 말씀 수` 상한이 이미 작품을 멈춰 둡니다.
  */
 const FOREGROUND_LEARN_DIVISOR = 8;
 
@@ -165,14 +165,20 @@ export function resolvePresence(
   return { present: false, held: false };
 }
 
-/** 운영 설정을 배경 감시 설정으로 바꿉니다. */
+/**
+ * 운영 설정을 배경 감시 설정으로 바꿉니다. frameScale은 이번 프레임이
+ * 정해 둔 인식 주기의 몇 배 만에 왔는지입니다.
+ */
 export function toBackgroundConfig(
   settings: ArtworkSettings,
+  frameScale = 1,
 ): BackgroundConfig {
   return {
     diffThreshold: settings.backgroundDiffThreshold,
     occupiedRatio: settings.backgroundOccupiedPercent / 100,
-    learnRate: 0.02,
+    // 인식 주기가 늘어나면 배우는 횟수가 줄어듭니다. 그만큼 한 번에 더
+    // 배워야 두고 간 물건이 흡수되는 시간이 그대로입니다.
+    learnRate: 1 - (1 - 0.02) ** Math.max(1, frameScale),
     relearnRatio: 0.6,
   };
 }

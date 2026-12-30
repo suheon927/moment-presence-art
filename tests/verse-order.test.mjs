@@ -6,6 +6,7 @@ import {
   findOrderPosition,
   moveOrderItem,
   normalizeOrder,
+  queueNext,
 } from "../app/lib/verse-order.ts";
 
 const isPermutation = (order, count) =>
@@ -65,4 +66,18 @@ test("순서를 바꾼 뒤에도 보고 있던 구절의 자리를 찾는다", (
   assert.equal(findOrderPosition(order, 7), 0);
   // 목록에 없는 구절이면 처음으로 돌아갑니다.
   assert.equal(findOrderPosition(order, 42), 0);
+});
+
+test("고른 말씀은 지금 말씀 바로 다음 차례가 된다", () => {
+  const order = [10, 11, 12, 13, 14];
+  for (let current = 0; current < order.length; current += 1) {
+    for (let from = 0; from < order.length; from += 1) {
+      if (from === current) continue;
+      const next = queueNext(order, from, current);
+      assert.ok(next.length === 5 && new Set(next).size === 5);
+      const at = next.indexOf(order[current]);
+      assert.equal(next[(at + 1) % 5], order[from], `${from} → ${current}`);
+    }
+  }
+  assert.equal(queueNext(order, 2, 2), order);
 });

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./maru-buri.css";
 @import "./fonts.css";
 
 :root {
@@ -16,7 +17,8 @@
     Inter, Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo",
     "Noto Sans KR", sans-serif;
   /*
-   * 작품 글꼴은 프로젝트 안에 넣은 본명조(app/fonts.css)를 먼저 씁니다.
+   * 작품 글꼴은 프로젝트 안에 넣은 마루 부리(app/maru-buri.css)입니다.
+   * 한자처럼 마루 부리에 없는 글자만 본명조(app/fonts.css)로 나옵니다.
    * 시스템 글꼴에만 기대면 전시용 Windows 노트북에서는 앞의 것들이 모두
    * 없어 마지막 serif, 즉 바탕체로 떨어집니다. 파일을 직접 들고 있으면
    * 어떤 컴퓨터에서도, 인터넷이 없어도 똑같이 나옵니다.
@@ -24,8 +26,8 @@
    * 뒤의 것들은 글꼴 파일을 아직 못 읽었을 때의 임시 대체용입니다.
    */
   --font-art:
-    "Noto Serif KR", "AppleMyungjo", "Nanum Myeongjo", "Apple SD Gothic Neo",
-    serif;
+    "MaruBuri", "Noto Serif KR", "AppleMyungjo", "Nanum Myeongjo",
+    "Apple SD Gothic Neo", serif;
 }
 
 * {
@@ -87,44 +89,59 @@ summary:focus-visible {
 }
 
 .app-header {
-  min-height: 86px;
+  max-width: 1600px;
+  min-height: 76px;
+  margin: 0 auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 20px;
+  gap: 10px 28px;
+  padding: 14px 0;
   border-bottom: 1px solid var(--line);
 }
 
-.brand-lockup {
+.app-header > button {
+  margin-left: auto;
+}
+
+.brand {
+  font-size: 15px;
+  letter-spacing: 0.2em;
+}
+
+.operator-tabs {
   display: flex;
-  align-items: baseline;
-  gap: 20px;
+  gap: 4px;
 }
 
-.brand-lockup > span {
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 0.22em;
-}
-
-.brand-lockup p {
-  margin: 0;
+.operator-tabs button {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: 16px;
+  cursor: pointer;
 }
 
-.header-actions,
-.panel-actions {
-  display: flex;
-  gap: 8px;
+.operator-tabs button:hover {
+  color: var(--ink);
+}
+
+.operator-tabs button.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
 }
 
 .button-primary,
 .button-quiet,
 .button-outline {
-  min-height: 40px;
-  padding: 0 15px;
-  border-radius: 4px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 6px;
+  font-size: 15px;
   border: 1px solid var(--line);
   background: transparent;
   cursor: pointer;
@@ -155,36 +172,99 @@ summary:focus-visible {
   border-color: var(--line-strong);
 }
 
+.button-outline:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .workspace {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 390px;
-  gap: 28px;
-  padding-top: 28px;
-  max-width: 1680px;
+  max-width: 1600px;
   margin: 0 auto;
+  padding-top: 24px;
+  display: grid;
+  grid-template-columns: minmax(300px, 420px) minmax(0, 1fr);
+  gap: 36px;
+  align-items: start;
 }
 
-.preview-column {
-  min-width: 0;
-}
-
-.stage-wrap {
-  aspect-ratio: 16 / 10;
-  min-height: 520px;
-  max-height: calc(100vh - 180px);
-  background: #050606;
+/* 왼쪽: 관객이 보는 모습과 점검 항목. 어느 탭에서나 그대로입니다. */
+.overview {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
 /*
- * 운영자 화면의 미리보기는 실제 전시 화면과 같은 세로 비율로 보여줍니다.
- * 관객이 볼 결과를 그대로 확인하면서 시간을 조절할 수 있습니다.
+ * 미리보기는 실제로 열린 관객용 화면과 같은 비율로 그립니다. 세로
+ * 화면이면 너무 길어지지 않게 폭을 줄입니다.
  */
-.stage-wrap.is-portrait-preview {
-  aspect-ratio: 9 / 16;
-  min-height: 0;
-  max-height: calc(100vh - 210px);
+.stage-wrap {
+  --preview-aspect: 1.7778;
+  width: min(100%, calc(420px * var(--preview-aspect)));
+  aspect-ratio: var(--preview-aspect);
   margin: 0 auto;
-  width: auto;
+  border: 1px solid var(--line);
+  background: #080706;
+}
+
+.overview-next {
+  display: grid;
+  gap: 6px;
+}
+
+.overview-next small {
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.health-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.health-list li {
+  display: flex;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.health-list li:last-child {
+  border-bottom: 0;
+}
+
+.health-list svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  fill: none;
+  stroke: var(--ink-muted);
+  stroke-width: 2.2;
+}
+
+.health-list .is-ok svg {
+  stroke: var(--accent);
+}
+
+.health-list .is-attention svg {
+  stroke: var(--danger);
+}
+
+.health-list span {
+  display: grid;
+}
+
+.health-list strong {
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.health-list small {
+  color: var(--ink-muted);
+  font-size: 14px;
 }
 
 /* ──────────────────────────────────────────────────────────────────────────
@@ -193,74 +273,39 @@ summary:focus-visible {
    ────────────────────────────────────────────────────────────────────────── */
 
 .artwork-stage {
-  --ambient-strength: 0.08;
+  /*
+   * 작품의 길이 단위. 16:9 화면에서는 폭의 1%이고, 그보다 옆으로 긴
+   * 화면에서는 높이를 따라 줄어들어 말씀이 아래로 넘치지 않습니다.
+   * cqw·cqh는 창이 아니라 이 화면 자체의 폭과 높이입니다. 그래서 작은
+   * 운영자 미리보기와 큰 전시 화면에서 줄바꿈까지 똑같이 나옵니다.
+   */
+  --u: min(1cqw, 1.7778cqh);
   position: relative;
   isolation: isolate;
-  /*
-   * 글자 크기와 배치를 창이 아니라 이 화면 자체를 기준으로 정합니다.
-   * 그래서 운영자 미리보기(작은 세로 상자)와 실제 전시 화면(큰 세로
-   * 모니터)에서 줄바꿈까지 똑같이 나옵니다.
-   */
   container-type: size;
   container-name: stage;
   width: 100%;
   height: 100%;
-  min-height: inherit;
   overflow: hidden;
-  background:
-    radial-gradient(
-      circle at 50% 44%,
-      rgba(226, 220, 204, calc(var(--ambient-strength) * 0.12)),
-      transparent 34%
-    ),
-    #070808;
-  border: 1px solid var(--line);
+  background: #080706;
 }
 
-.artwork-stage::before,
-.artwork-stage::after {
-  content: "";
+/*
+ * 등불. 화면 아래쪽에서 은은하게 올라오는 빛입니다. 머무름이 쌓이거나
+ * 말씀이 바뀌어도 그대로 있어, 관객의 눈이 말씀에 머뭅니다.
+ */
+.lantern-glow {
   position: absolute;
   z-index: 0;
+  inset: 0;
   pointer-events: none;
-}
-
-.artwork-stage::before {
-  inset: 22px;
-  border: 1px solid rgba(233, 229, 220, 0.07);
-}
-
-.artwork-stage::after {
-  width: 1px;
-  height: 42px;
-  left: 50%;
-  top: 22px;
-  background: rgba(233, 229, 220, 0.18);
-}
-
-.ambient {
-  position: absolute;
-  z-index: -1;
-  width: 52%;
-  aspect-ratio: 1;
-  border-radius: 999px;
-  filter: blur(90px);
-  opacity: calc(0.08 + var(--ambient-strength) * 0.24);
-  transition: opacity 1.6s ease;
-}
-
-.ambient-one {
-  left: -18%;
-  top: -22%;
-  background: #80974a;
-  animation: ambient-drift-one 18s ease-in-out infinite alternate;
-}
-
-.ambient-two {
-  right: -21%;
-  bottom: -27%;
-  background: #6d756d;
-  animation: ambient-drift-two 22s ease-in-out infinite alternate;
+  background: radial-gradient(
+    ellipse 60% 80% at 50% 86%,
+    rgba(232, 168, 92, 0.34),
+    rgba(150, 92, 44, 0.15) 45%,
+    transparent 100%
+  );
+  opacity: 0.25;
 }
 
 .grain {
@@ -289,7 +334,8 @@ summary:focus-visible {
 .verse-frame {
   position: absolute;
   z-index: 2;
-  inset: 12% 11%;
+  /* 눈으로 보기에 가운데가 되도록 아주 조금 위에 둡니다. */
+  inset: 0 0 5%;
   display: grid;
   place-items: center;
 }
@@ -298,21 +344,20 @@ summary:focus-visible {
   /* 구절 길이에 따라 컴포넌트가 0.42~1 사이 값을 넣어 줍니다. */
   --verse-scale: 1;
   grid-area: 1 / 1;
-  width: min(calc(880px + 340px * (1 - var(--verse-scale))), 92%);
+  width: calc(73 * var(--u));
   text-align: center;
 }
 
 .verse-layer p {
   margin: 0;
-  color: #eeebe3;
+  color: #f4ead9;
   font-family: var(--font-art);
-  /* 가로 화면(미리보기·노트북)용 기본값. cqw는 이 화면 폭의 1%입니다. */
-  font-size: max(19px, calc(clamp(30px, 5.6cqw, 82px) * var(--verse-scale)));
+  font-size: calc(4.58 * var(--u) * var(--verse-scale));
   font-weight: 400;
   /* 작아질수록 줄 간격과 자간을 조금 넓혀 읽기 편하게 합니다. */
   line-height: calc(1.62 - 0.28 * var(--verse-scale));
   /*
-   * 본명조는 글자폭이 넉넉해 기본 자간 그대로 두면 헐거워 보입니다.
+   * 마루 부리는 글자폭이 넉넉해 기본 자간 그대로 두면 헐거워 보입니다.
    * 크게 나올수록 더 조여야 한 덩어리로 읽힙니다.
    */
   letter-spacing: calc(-0.03em * var(--verse-scale));
@@ -323,33 +368,48 @@ summary:focus-visible {
      단어 중간이 끊어집니다. */
   word-break: keep-all;
   overflow-wrap: break-word;
-  text-wrap: pretty;
+  /* 줄 길이를 고르게 나눠, 마지막 줄에 한 어절만 남지 않게 합니다. */
+  text-wrap: balance;
 }
 
-/* 구절 출처. 본문 어절(.verse-word)에는 적용되지 않도록 좁게 지정합니다. */
+/* 꾸미는 한 글자 말과 다음 어절은 같은 줄에 둡니다(app/lib/verse-lines.ts). */
+.verse-group {
+  white-space: nowrap;
+}
+
+/* 구절 출처 */
 .verse-layer .verse-reference {
-  margin-top: clamp(25px, 4vh, 48px);
-  color: rgba(233, 229, 220, 0.52);
-  font-family: var(--font-ui);
-  font-size: clamp(10px, 1vw, 13px);
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
+  margin-top: calc(2.3 * var(--u));
+  color: #c4b196;
+  font-family: var(--font-art);
+  font-size: calc(2.5 * var(--u));
+  line-height: 1.3;
+  letter-spacing: 0.04em;
+  display: block;
 }
 
 /*
- * 세로로 긴 화면(전시용 모니터)에서는 화면을 꽉 채우지 않습니다.
- * 관객의 시선이 닿는 위쪽 1/3 지점에 말씀을 모으고, 아래쪽은 비워
- * 여백으로 둡니다. 글줄 길이도 짧게 잡아 고개를 덜 움직이게 합니다.
+ * 세로로 긴 화면에서는 화면을 꽉 채우지 않습니다. 관객의 시선이 닿는
+ * 위쪽에 말씀을 모으고, 아래쪽은 여백으로 둡니다. 말씀의 아랫줄을
+ * 빛의 바로 위에 맞춰, 구절이 짧아도 빛과 멀어지지 않게 합니다.
  *
  * 이 블록은 반드시 위의 기본값들보다 뒤에 와야 합니다. @container는
  * 우선순위를 더 주지 않으므로, 앞에 두면 나중에 오는 기본값이 이겨서
  * 세로 화면 전용 크기가 통째로 무시됩니다.
  */
 @container stage (max-aspect-ratio: 1 / 1) {
+  .lantern-glow {
+    background: radial-gradient(
+      ellipse 70% 47% at 50% 58%,
+      rgba(232, 168, 92, 0.34),
+      rgba(150, 92, 44, 0.15) 45%,
+      transparent 100%
+    );
+  }
+
   .verse-frame {
-    inset: 14% 9% 30%;
-    align-items: start;
-    padding-top: 6%;
+    inset: 5% 8% 47.7%;
+    align-items: end;
   }
 
   .verse-layer {
@@ -358,22 +418,19 @@ summary:focus-visible {
   }
 
   .verse-layer p {
-    /* cqw = 이 화면 폭의 1%. 미리보기와 실제 화면의 비율이 같아집니다. */
     font-size: calc(7.4cqw * var(--verse-scale));
   }
 
   .verse-layer .verse-reference {
-    margin-top: 5%;
-    font-size: max(9px, 1.5cqw);
+    margin-top: 4cqw;
+    font-size: 4.1cqw;
   }
 }
 
 /*
- * 실제 전시 화면처럼 크게 나올 때만 한 단계 얇은 굵기를 씁니다.
- * 큰 글씨에서는 400이 다소 묵직해 보이고 300이 훨씬 단정합니다.
- *
- * 운영자 화면의 작은 세로 미리보기도 같은 세로 비율이므로, 비율로
- * 가르면 그쪽 획까지 사라집니다. 그래서 실제 폭으로 가릅니다.
+ * 세로 전시 화면처럼 글자가 아주 크게 나올 때만 한 단계 얇은 굵기를 씁니다.
+ * 운영자 화면의 작은 미리보기까지 얇아지면 획이 사라지므로, 비율이 아니라
+ * 실제 폭으로 가릅니다.
  */
 @container stage (max-aspect-ratio: 1 / 1) and (min-width: 700px) {
   .verse-layer p {
@@ -381,290 +438,44 @@ summary:focus-visible {
   }
 }
 
-/* 아주 길게 누운 세로 화면(9:16 이상)에서는 조금 더 위로 올립니다. */
-@container stage (max-aspect-ratio: 10 / 16) {
-  .verse-frame {
-    inset: 12% 8% 34%;
-    padding-top: 4%;
-  }
+/* ── 말씀 전환: 초점이 앞 말씀에서 다음 말씀으로 옮겨 간다 ──────────────
+   언제 시작해 얼마나 걸리는지는 app/lib/verse-motion.ts 가 정합니다. */
+
+.verse-layer {
+  /* 가장 흐릴 때의 번짐. 글자 크기에 맞춰 화면 폭을 따라갑니다. */
+  --verse-blur: calc(1.25 * var(--u));
 }
 
-/* ── 말씀 전환: 어절이 하나씩 순서대로 오고 간다 ─────────────────────── */
-
-.verse-word,
-.verse-reference {
-  display: inline-block;
-  will-change: opacity, transform;
-}
-
-.verse-reference {
-  display: block;
-}
-
-/* 등장: 아래에서 올라오며 나타납니다. */
-.is-entering .verse-word,
-.is-entering .verse-reference {
-  opacity: 0;
-  animation: verse-word-in var(--word-duration, 620ms) var(--word-delay, 0ms)
-    cubic-bezier(0.17, 0.84, 0.24, 1) both;
-}
-
-/* 퇴장: 위로 빠져나가며 사라집니다. */
-.is-leaving .verse-word,
-.is-leaving .verse-reference {
-  animation: verse-word-out var(--word-duration, 440ms) var(--word-delay, 0ms)
-    cubic-bezier(0.45, 0, 0.7, 0.2) both;
-}
-
-@keyframes verse-word-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 0.38em, 0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@keyframes verse-word-out {
-  from {
-    opacity: 1;
-    transform: none;
-  }
-  to {
-    opacity: 0;
-    transform: translate3d(0, -0.3em, 0);
-  }
-}
-
-.stage-foot {
-  position: absolute;
-  z-index: 3;
-  left: 42px;
-  right: 42px;
-  bottom: 34px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  color: rgba(233, 229, 220, 0.34);
-  font-size: 9px;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-}
-
-.presence-whisper {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.presence-whisper i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 0 rgba(214, 255, 103, 0);
-  transition: all 600ms ease;
-}
-
-.is-sensing .presence-whisper {
-  color: rgba(214, 255, 103, 0.65);
-}
-
-.is-sensing .presence-whisper i {
-  box-shadow: 0 0 0 5px rgba(214, 255, 103, 0.09);
-}
-
-/*
- * 머무름 표시. 1초에 하나씩 점이 놓입니다.
- *
- * 채워지는 막대는 값이 조금만 흔들려도 그대로 드러납니다. 머무름은
- * 0.1초마다 갱신되고 AI가 사람을 한두 프레임 놓치면 그 순간 멈추기
- * 때문에, 아무리 부드럽게 보간해도 눈이 경계를 좇는 한 턱턱거림이
- * 보입니다.
- *
- * 점은 켜졌거나 안 켜졌거나 둘 중 하나여서 그 사이의 흔들림이 아예
- * 표현되지 않습니다. 대신 점 하나가 놓이는 순간이 또렷한 사건이 되어,
- * 관객은 "얼마나 찼는가"가 아니라 "몇 초가 세어졌는가"를 봅니다.
- */
-.dwell-marks {
-  position: absolute;
-  z-index: 3;
-  left: 0;
-  right: 0;
-  bottom: 20px;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 12px;
-  pointer-events: none;
-  --mark-size: 6px;
-}
-
-.dwell-mark {
-  position: relative;
-  width: var(--mark-size);
-  height: var(--mark-size);
-  border-radius: 50%;
-  /* 아직 오지 않은 초. 자리만 아주 희미하게 지킵니다. */
-  background: rgba(233, 229, 220, 0.15);
-  /* 꺼질 때(사람이 떠나 머무름이 줄어들 때)는 조용히 물러납니다. */
-  transition:
-    background 800ms ease,
-    box-shadow 800ms ease,
-    transform 800ms ease;
-}
-
-.dwell-mark.is-lit {
-  background: rgba(226, 255, 140, 0.95);
-  box-shadow: 0 0 calc(var(--mark-size) * 1.8) rgba(214, 255, 103, 0.45);
-  /*
-   * 위에서 내려와 한 번 튀고 자리를 잡습니다. 그 뒤로는 촛불처럼
-   * 아주 느리게 흔들립니다.
-   *
-   * 두 애니메이션이 건드리는 속성이 겹치지 않아야 합니다.
-   * mark-land는 transform과 opacity, mark-flicker는 box-shadow와
-   * filter만 씁니다. 겹치면 나중 것이 앞의 것을 덮어씁니다.
-   */
-  animation:
-    mark-land 640ms cubic-bezier(0.16, 0.86, 0.34, 1),
-    mark-flicker 3.4s ease-in-out infinite;
-  /*
-   * 흔들림만 점마다 어긋나게 합니다. 음수 지연이라 기다리지 않고
-   * 이미 진행 중인 지점부터 시작하므로, 켜지는 순간은 늦지 않으면서
-   * 줄 전체가 한 몸처럼 맥동하지 않습니다.
-   */
-  animation-delay: 0ms, calc(var(--mark-index) * -270ms);
-}
-
-/*
- * 점이 놓이는 순간 물결이 한 번 번집니다. 이 파문이 "지금 1초가
- * 세어졌다"를 알리는 신호이고, 멀리서도 이것만은 보입니다.
- */
-.dwell-mark::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  border: 1px solid rgba(214, 255, 103, 0.6);
-  opacity: 0;
-}
-
-.dwell-mark.is-lit::after {
-  animation: mark-ripple 1s cubic-bezier(0.22, 0.7, 0.3, 1);
-}
-
-/*
- * 다 세어진 순간. 안쪽에서 바깥으로 빛이 한 번 훑고 지나가며 말씀이
- * 넘어갑니다. 이때만 지연을 주어 파도처럼 번지게 합니다.
- */
-.dwell-marks.is-complete .dwell-mark {
-  animation: mark-fulfil 1.1s ease-out;
-  animation-delay: calc(var(--mark-index) * 70ms);
-}
-
-/*
- * 이름이 mark-ripple과 달라야 합니다. 이미 끝난 CSS 애니메이션은
- * animation-name이 바뀔 때만 다시 시작합니다. 시간만 바꿔서는 마지막
- * 점이 놓일 때 쓴 파문이 그대로 끝난 상태로 남아 다시 퍼지지 않습니다.
- */
-.dwell-marks.is-complete .dwell-mark::after {
-  animation: mark-ripple-wide 1.3s cubic-bezier(0.22, 0.7, 0.3, 1);
-  animation-delay: calc(var(--mark-index) * 70ms);
-}
-
-/*
- * 세로 화면에서는 맨 아래에 두면 눈에 들어오지 않습니다. 말씀 바로
- * 아래, 비워 둔 공간의 위쪽으로 올려 관객의 시선 안에 둡니다.
- *
- * 이 블록은 위의 기본값보다 뒤에 있어야 합니다. 앞에 두면 나중에 오는
- * 기본값이 이겨서 크기와 위치가 적용되지 않습니다.
- */
+/* 세로 화면은 글자가 더 커서 그만큼 더 번져야 같은 느낌이 납니다. */
 @container stage (max-aspect-ratio: 1 / 1) {
-  .dwell-marks {
-    /* 가장 긴 구절이 끝나는 자리(약 50%)보다 아래에 둡니다.
-       높이를 0으로 두면 점들이 이 선 위에 정확히 얹히고, 아래쪽 화면
-       크기별 규칙이 bottom을 다시 지정해도 위치가 밀리지 않습니다. */
-    top: 58%;
-    bottom: auto;
-    height: 0;
-    /* 화면 폭에 비례합니다. 운영자 미리보기와 실제 세로 화면이 같은
-       비율로 보이도록 cqw를 씁니다. */
-    --mark-size: clamp(7px, 1.5cqw, 20px);
-    gap: clamp(14px, 3.2cqw, 44px);
-  }
-
-  .dwell-mark.is-lit {
-    box-shadow: 0 0 calc(var(--mark-size) * 2.4) rgba(214, 255, 103, 0.55);
-  }
-
-  .dwell-mark::after {
-    /* 멀리서도 보이도록 파문을 조금 더 뚜렷하게 그립니다. */
-    border-width: 2px;
+  .verse-layer {
+    --verse-blur: 2cqw;
   }
 }
 
-@keyframes mark-land {
-  0% {
+.verse-layer.is-entering {
+  animation: verse-blur-in var(--verse-duration) var(--verse-delay)
+    cubic-bezier(0.3, 0.1, 0.25, 1) backwards;
+}
+
+.verse-layer.is-leaving {
+  animation: verse-blur-out var(--verse-duration) var(--verse-delay)
+    cubic-bezier(0.5, 0, 0.6, 1) both;
+}
+
+@keyframes verse-blur-in {
+  from {
     opacity: 0;
-    transform: translateY(-140%) scale(0.3);
-  }
-  58% {
-    opacity: 1;
-    transform: translateY(6%) scale(1.32);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
+    filter: blur(var(--verse-blur));
+    transform: scale(0.985);
   }
 }
 
-@keyframes mark-flicker {
-  0%,
-  100% {
-    filter: brightness(1);
-  }
-  50% {
-    filter: brightness(1.35);
-  }
-}
-
-@keyframes mark-ripple {
-  0% {
-    opacity: 0.9;
-    transform: scale(0.7);
-  }
-  100% {
+@keyframes verse-blur-out {
+  to {
     opacity: 0;
-    transform: scale(3.6);
-  }
-}
-
-/* 다 세어졌을 때의 파문. 한 번 더, 더 넓게 퍼집니다. */
-@keyframes mark-ripple-wide {
-  0% {
-    opacity: 0.8;
-    transform: scale(0.9);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(5.2);
-  }
-}
-
-@keyframes mark-fulfil {
-  0% {
-    transform: scale(1);
-    filter: brightness(1);
-  }
-  30% {
-    transform: scale(1.5);
-    filter: brightness(1.9);
-  }
-  100% {
-    transform: scale(1);
-    filter: brightness(1);
+    filter: blur(var(--verse-blur));
+    transform: scale(1.02);
   }
 }
 
@@ -673,12 +484,11 @@ summary:focus-visible {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  background: #070808;
+  background: #080706;
 }
 
 .artwork-stage.is-display-only {
   min-height: 100vh;
-  border: 0;
 }
 
 .display-start {
@@ -702,10 +512,8 @@ summary:focus-visible {
 
 .display-start span {
   color: var(--accent);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .display-start h1 {
@@ -717,7 +525,7 @@ summary:focus-visible {
 .display-start p {
   margin: 0 0 22px;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: 15px;
 }
 
 .display-start .display-start-error {
@@ -733,165 +541,240 @@ summary:focus-visible {
 }
 
 .operation-notice {
-  max-width: 1680px;
+  max-width: 1600px;
   margin: 12px auto -8px;
   padding: 10px 12px;
   border-left: 2px solid var(--danger);
   background: rgba(255, 141, 123, 0.07);
   color: #f2a99d;
-  font-size: 11px;
+  font-size: 15px;
 }
 
-@keyframes ambient-drift-one {
-  to {
-    transform: translate(13%, 9%) scale(1.12);
-  }
-}
+/* ── 운영자 화면 ─────────────────────────────────────────────────────── */
 
-@keyframes ambient-drift-two {
-  to {
-    transform: translate(-11%, -7%) scale(0.92);
-  }
-}
-
-/* ─────────────────────────────────────────────────────────────────────── */
-
-.preview-status {
-  min-height: 72px;
+.work-area {
+  position: relative;
+  min-width: 0;
   display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: 14px;
-  padding: 0 18px;
-  border: 1px solid var(--line);
-  border-top: 0;
-  background: #0e1010;
+  gap: 24px;
 }
 
-.phase-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #555956;
+.work-area.is-setup {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px 36px;
+  align-items: start;
 }
 
-.phase-warming,
-.phase-gathering,
-.phase-transitioning {
-  background: var(--accent);
-  box-shadow: 0 0 0 6px var(--accent-soft);
+/* 오른쪽 칸 제목에는 버튼이 있어 더 높습니다. 두 제목을 나란히 맞춥니다. */
+.is-setup .camera-area h1 {
+  line-height: 44px;
 }
 
-.phase-transitioning {
-  animation: phase-pulse 1.2s ease-in-out infinite;
+/* 문제 안내는 두 칸을 모두 씁니다. */
+.work-area.is-setup > .failure-note {
+  grid-column: 1 / -1;
 }
 
-.phase-cooldown {
-  background: #9aa69d;
+.work-area h1,
+.work-area h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.35;
 }
 
-.preview-status div:nth-child(2) {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
+.work-area p {
+  margin: 0;
 }
 
-.preview-status span {
+.live-summary {
+  padding-left: 16px;
+  border-left: 4px solid var(--line-strong);
+}
+
+.live-summary.is-good {
+  border-left-color: var(--accent);
+}
+
+.live-summary.is-attention {
+  border-left-color: var(--danger);
+}
+
+.work-area .live-summary h1 {
+  font-size: 32px;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.live-summary p {
   color: var(--ink-muted);
-  font-size: 11px;
-}
-
-.preview-status b {
-  font-size: 13px;
-}
-
-.preview-status strong {
-  color: var(--accent);
-  font-size: 12px;
+  font-size: 17px;
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes phase-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-
-.control-panel {
-  border: 1px solid var(--line);
-  align-self: start;
-  background: rgba(18, 20, 20, 0.94);
-  backdrop-filter: blur(16px);
-}
-
-.panel-section {
-  padding: 22px;
-  border-bottom: 1px solid var(--line);
-}
-
-.panel-section:last-child {
-  border-bottom: 0;
-}
-
-.section-heading {
+.camera-area,
+.settings-area,
+.verses-area {
+  min-width: 0;
   display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/*
+ * 전시 중에는 스크롤 없이 한눈에 보여야 합니다. 문제가 보일 때 누를
+ * 버튼을 영상 오른쪽에 두고, 반응 흐름은 그 아래에 폅니다.
+ */
+.work-area.is-live:has(.quick-fixes) {
+  grid-template-columns: minmax(0, 1fr) 240px;
+  gap: 24px 32px;
+}
+
+.is-live > .live-summary,
+.is-live > .failure-note,
+.is-live > .flow-steps {
+  grid-column: 1 / -1;
+}
+
+.is-live > .camera-area {
+  width: min(100%, max(480px, calc((100vh - 400px) * 16 / 9)));
+}
+
+.area-heading {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 18px;
 }
 
-.section-heading > div {
+.area-heading p {
+  color: var(--ink-muted);
+  font-size: 15px;
+}
+
+.segmented {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
 
-.section-heading span {
+.segmented button {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.segmented button.is-active {
+  background: var(--accent-soft);
   color: var(--accent);
-  font-size: 10px;
-  font-weight: 800;
-}
-
-.section-heading h2 {
-  margin: 0;
-  font-size: 13px;
   font-weight: 700;
 }
 
-.section-heading small {
-  color: #777b77;
-  font-size: 10px;
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
-.mode-tabs {
+.camera-off {
+  position: absolute;
+  inset: 0;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  margin-bottom: 14px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  overflow: hidden;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
 }
 
-.mode-tabs button {
-  min-height: 38px;
-  padding: 0 8px;
-  border: 0;
-  border-right: 1px solid var(--line);
-  background: transparent;
+.camera-off .button-primary {
+  min-height: 52px;
+  padding: 0 28px;
+  font-size: 17px;
+}
+
+.camera-off small {
   color: var(--ink-muted);
-  cursor: pointer;
-  font-size: 11px;
+  font-size: 14px;
 }
 
-.mode-tabs button:last-child {
-  border-right: 0;
+.flow-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
 }
 
-.mode-tabs button.is-active {
-  background: var(--accent-soft);
+.flow-steps li {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  color: var(--ink-muted);
+}
+
+.flow-bar {
+  height: 6px;
+  margin-bottom: 4px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #2a2d2b;
+}
+
+.flow-bar i {
+  display: block;
+  height: 100%;
+  background: #7f8f4e;
+  transform-origin: left;
+}
+
+.flow-steps strong {
+  font-size: 16px;
+  font-weight: 400;
+}
+
+.flow-steps small {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.flow-steps .is-current strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.flow-steps .is-current small {
   color: var(--accent);
-  font-weight: 750;
+}
+
+.flow-steps .is-current .flow-bar i {
+  background: var(--accent);
+}
+
+.quick-fixes {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.quick-fixes > div {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.quick-fixes p {
+  font-size: 15px;
 }
 
 .input-preview {
@@ -931,12 +814,12 @@ summary:focus-visible {
 
 .manual-presence strong {
   margin-top: 6px;
-  font-size: 12px;
+  font-size: 16px;
 }
 
 .manual-presence small {
-  color: #6f736f;
-  font-size: 9px;
+  color: var(--ink-muted);
+  font-size: 14px;
 }
 
 .person-mark {
@@ -987,9 +870,9 @@ summary:focus-visible {
   inset: 0;
   display: grid;
   place-items: center;
-  color: #737773;
+  color: var(--ink-muted);
   background: #090a0a;
-  font-size: 11px;
+  font-size: 15px;
   /* 이 안내가 감지 구역 끌기를 가로채지 않게 합니다. 영상이 준비되기
      전에만 보이지만, 가로채면 "끌어도 아무 일이 없다"로 보입니다. */
   pointer-events: none;
@@ -1004,15 +887,12 @@ summary:focus-visible {
 .detection-overlay span {
   position: absolute;
   display: block;
-  min-width: 44px;
-  min-height: 44px;
-  max-width: 100%;
-  max-height: 100%;
-  border: 1px solid var(--accent);
-  color: #11140b;
-  background: rgba(214, 255, 103, 0.78);
-  font-size: 8px;
-  line-height: 16px;
+  padding-left: 6px;
+  border: 2px solid var(--accent);
+  color: #fff;
+  font-size: 13px;
+  line-height: 22px;
+  text-shadow: 0 0 4px #000, 0 0 4px #000;
   white-space: nowrap;
 }
 
@@ -1042,72 +922,39 @@ summary:focus-visible {
   background: rgba(214, 255, 103, 0.1);
 }
 
-.headroom-note {
-  display: block;
-  margin-top: 8px;
-  padding: 7px 9px;
-  border-left: 2px solid var(--line-strong);
-  background: rgba(236, 231, 220, 0.04);
+.media-caption {
+  color: var(--ink-muted);
+  font-size: 15px;
   line-height: 1.5;
 }
 
-.headroom-note.is-tight {
-  border-left-color: var(--accent);
-}
-
-.headroom-note.is-over {
-  border-left-color: var(--danger);
-  background: rgba(255, 141, 123, 0.07);
-  color: #f2a99d;
-}
-
-.media-caption {
-  margin: 9px 0 0;
-  overflow: hidden;
-  color: #787c78;
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.camera-select {
+.camera-select,
+.verse-search {
   display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  gap: 12px;
-  margin-top: 12px;
+  gap: 6px;
   color: var(--ink-muted);
-  font-size: 10px;
+  font-size: 14px;
 }
 
-.camera-select select {
+.camera-select select,
+.verse-search input {
+  width: 100%;
   min-width: 0;
-  height: 34px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  background: #0c0e0e;
+  min-height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: #0e1010;
   color: var(--ink);
-  font-size: 10px;
-}
-
-.inline-error {
-  margin: 10px 0 0;
-  padding: 9px 10px;
-  border-left: 2px solid var(--danger);
-  background: rgba(255, 141, 123, 0.07);
-  color: #f2a99d;
-  font-size: 10px;
-  line-height: 1.55;
+  font-size: 16px;
 }
 
 /* 문제가 생겼을 때 원인과 대처를 함께 보여주는 안내 */
 .failure-note {
-  margin-top: 10px;
-  padding: 10px 11px;
-  border: 1px solid rgba(255, 141, 123, 0.4);
-  border-left-width: 2px;
-  background: rgba(255, 141, 123, 0.06);
+  padding: 16px 18px;
+  border: 1px solid rgba(255, 141, 123, 0.45);
+  border-radius: 6px;
+  background: rgba(255, 141, 123, 0.07);
 }
 
 .failure-note.is-recovering {
@@ -1116,437 +963,288 @@ summary:focus-visible {
 }
 
 .failure-note strong {
-  display: block;
-  color: var(--danger);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.5;
+  color: #ffb3a6;
+  font-size: 17px;
 }
 
 .failure-note.is-recovering strong {
   color: var(--accent);
 }
 
-.failure-note p {
-  margin: 5px 0 0;
-  color: var(--ink-muted);
-  font-size: 9px;
+.work-area .failure-note p {
+  margin-top: 6px;
+  font-size: 15px;
   line-height: 1.6;
 }
 
 .failure-note details {
-  margin-top: 7px;
+  margin-top: 10px;
 }
 
 .failure-note summary {
-  color: #6f736f;
+  color: var(--ink-muted);
+  font-size: 14px;
   cursor: pointer;
-  font-size: 8px;
-  letter-spacing: 0.08em;
 }
 
 .failure-note code {
   display: block;
-  margin-top: 5px;
-  color: #6f736f;
-  font-size: 8px;
-  line-height: 1.5;
-  word-break: break-all;
-}
-
-.ignore-zone-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 8px;
-}
-
-.ignore-zone-actions button:disabled {
-  opacity: 0.35;
-  cursor: default;
-  text-decoration: none;
-}
-
-/* 인식이 안 될 때 무엇을 조절해야 하는지 보여주는 진단 표시 */
-.detection-diagnostics {
-  margin-top: 10px;
-  padding: 10px 11px;
-  border: 1px solid var(--line);
-  background: rgba(236, 231, 220, 0.03);
-}
-
-.detection-diagnostics p {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  margin: 0 0 4px;
-  font-size: 9px;
-}
-
-.detection-diagnostics b {
-  color: #6f736f;
-  font-weight: 400;
-}
-
-.detection-diagnostics span {
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-
-.detection-diagnostics small {
-  display: block;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(236, 231, 220, 0.08);
-  color: var(--accent);
-  font-size: 9px;
-  line-height: 1.5;
+  margin-top: 6px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .detection-summary {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
-  margin-top: 12px;
-  color: #777b77;
-  font-size: 10px;
+  gap: 4px 16px;
+  color: var(--ink-muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
 }
 
 .detection-summary > span:first-child {
   display: flex;
   align-items: center;
-  gap: 7px;
-  color: var(--ink-muted);
+  gap: 8px;
 }
 
 .detection-summary i {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: #484b49;
+  background: #4b4f4b;
 }
 
 .detection-summary i.is-on {
   background: var(--accent);
-  box-shadow: 0 0 0 4px var(--accent-soft);
 }
 
-.flow-meter {
-  height: 5px;
-  overflow: hidden;
-  border-radius: 99px;
-  background: #272a28;
+.setting-group {
+  border-bottom: 1px solid var(--line);
 }
 
-.flow-meter span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-  transition: width 180ms linear;
+.setting-group summary {
+  padding: 12px 0;
+  font-size: 16px;
+  cursor: pointer;
 }
 
-.flow-summary {
+.setting-group > .settings-list,
+.detection-diagnostics {
+  padding-bottom: 18px;
+}
+
+.detection-diagnostics {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  padding: 14px 0 4px;
+  gap: 6px;
+  font-size: 14px;
 }
 
-.flow-summary > div {
-  display: grid;
-  gap: 4px;
+.detection-diagnostics p {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.flow-summary span {
-  color: #777b77;
-  font-size: 9px;
+.detection-diagnostics b {
+  color: var(--ink-muted);
+  font-weight: 400;
 }
 
-.flow-summary b {
-  font-size: 11px;
+.detection-diagnostics span {
+  text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
-.settings-details {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+.detection-diagnostics small {
+  margin-top: 6px;
+  color: var(--ink-muted);
+  font-size: 14px;
+  line-height: 1.6;
 }
 
-.settings-details summary {
-  color: var(--ink-muted);
-  cursor: pointer;
-  font-size: 11px;
-  user-select: none;
+.detection-diagnostics .headroom-note.is-over {
+  color: #ffb3a6;
 }
 
 .settings-list {
   display: grid;
   gap: 18px;
-  padding: 18px 0 8px;
 }
 
 .range-setting {
   display: grid;
-  gap: 8px;
+  gap: 4px;
 }
 
 .range-setting > span {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .range-setting b {
-  font-size: 10px;
-  font-weight: 650;
+  font-size: 16px;
+  font-weight: 500;
 }
 
 .range-setting output {
   color: var(--accent);
-  font-size: 10px;
+  font-size: 18px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
 .range-setting input {
   width: 100%;
+  height: 28px;
+  margin: 0;
   accent-color: var(--accent);
 }
 
 .range-setting small {
-  color: #666a66;
-  font-size: 9px;
-  line-height: 1.45;
-}
-
-.text-button {
-  padding: 4px 0;
-  border: 0;
-  background: transparent;
-  color: #7d817d;
-  cursor: pointer;
-  font-size: 9px;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.panel-actions {
-  justify-content: stretch;
-}
-
-.panel-actions button {
-  flex: 1;
-}
-
-/* ── 말씀 순서 ─────────────────────────────────────────────────────────── */
-
-.order-tabs {
-  display: flex;
-  border: 1px solid var(--line);
-}
-
-.order-tabs button {
-  flex: 1;
-  min-height: 32px;
-  border: 0;
-  border-right: 1px solid var(--line);
-  background: transparent;
   color: var(--ink-muted);
-  cursor: pointer;
-  font-size: 10px;
-  letter-spacing: 0.06em;
-}
-
-.order-tabs button:last-child {
-  border-right: 0;
-}
-
-.order-tabs button.is-active {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.order-hint {
-  margin: 10px 0 0;
-  color: #6f736f;
-  font-size: 9px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
-.order-list {
-  margin: 12px 0 0;
+.text-button {
+  min-height: 44px;
   padding: 0;
-  max-height: 300px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 15px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+.text-button:hover {
+  color: var(--ink);
+}
+
+.verses-area > .text-button {
+  align-self: flex-start;
+}
+
+/* 줄 전체가 버튼 하나입니다. 줄마다 버튼을 늘어놓지 않습니다. */
+.order-list {
+  max-height: max(360px, calc(100vh - 380px));
+  margin: 0;
+  padding: 0;
   overflow-y: auto;
   list-style: none;
+  border-block: 1px solid var(--line);
+}
+
+.order-list li + li {
   border-top: 1px solid var(--line);
 }
 
-.order-list li {
+.order-list button {
+  width: 100%;
+  min-height: 60px;
+  padding: 6px 12px;
   display: grid;
-  grid-template-columns: 26px 1fr auto;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
-  padding: 7px 2px;
-  border-bottom: 1px solid rgba(236, 231, 220, 0.06);
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
 }
 
-.order-list li.is-current {
-  background: rgba(214, 255, 103, 0.06);
+.order-list button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.order-list button:focus-visible {
+  outline-offset: -2px;
+}
+
+.order-list button.is-current {
+  background: rgba(214, 255, 103, 0.08);
+  cursor: default;
 }
 
 .order-list b {
-  color: #5f635f;
-  font-size: 9px;
+  color: var(--ink-muted);
+  font-size: 14px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
 
-.order-list li.is-current b {
-  color: var(--accent);
-}
-
-.order-jump {
+.order-list button > span {
+  min-width: 0;
   display: grid;
-  gap: 2px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  text-align: left;
-  overflow: hidden;
 }
 
-.order-jump strong {
-  color: var(--ink);
-  font-size: 10px;
+.order-list strong {
+  font-size: 16px;
   font-weight: 500;
 }
 
-.order-jump small {
-  color: #6f736f;
-  font-size: 9px;
-  white-space: nowrap;
+.order-list small {
   overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.order-move {
-  display: flex;
-  gap: 2px;
-}
-
-.order-move button {
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--line);
-  background: transparent;
   color: var(--ink-muted);
-  cursor: pointer;
-  font-size: 10px;
-  line-height: 1;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.order-move button:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  color: var(--ink);
+.order-list em {
+  color: var(--ink-muted);
+  font-size: 15px;
+  font-style: normal;
 }
 
-.order-move button:disabled {
-  opacity: 0.25;
-  cursor: default;
+.order-list .is-current em {
+  color: var(--accent);
+  font-weight: 700;
 }
 
-@media (max-width: 1080px) {
-  .workspace {
-    grid-template-columns: 1fr;
-  }
+/* 올려 두거나 키보드로 골랐을 때만 무엇을 하는 버튼인지 보여줍니다. */
+.order-list em.is-hint {
+  opacity: 0;
+}
 
-  .stage-wrap {
-    min-height: 430px;
-    max-height: none;
-  }
+.order-list button:hover em.is-hint,
+.order-list button:focus-visible em.is-hint {
+  opacity: 1;
+}
 
-  .control-panel {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .panel-section:nth-child(2) {
-    border-right: 0;
-  }
-
-  .panel-section {
-    border-right: 1px solid var(--line);
-  }
-
-  .panel-actions {
-    grid-column: 1 / -1;
-    border-right: 0;
+@media (max-width: 1180px) {
+  .work-area.is-setup {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 860px) {
   .control-shell {
-    padding: 0 14px 14px;
-  }
-
-  .app-header {
-    align-items: flex-start;
-    padding: 18px 0;
-  }
-
-  .brand-lockup {
-    display: grid;
-    gap: 6px;
-  }
-
-  .header-actions {
-    display: grid;
-  }
-
-  .header-actions button {
-    min-height: 34px;
-    padding: 0 10px;
-    font-size: 10px;
+    padding: 0 16px 24px;
   }
 
   .workspace {
-    gap: 14px;
-    padding-top: 14px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
   }
 
-  .stage-wrap {
-    min-height: 360px;
-    aspect-ratio: 4 / 5;
+  .work-area.is-live:has(.quick-fixes) {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .artwork-stage::before {
-    inset: 14px;
+  .is-live > .camera-area {
+    width: 100%;
   }
 
-  .verse-frame {
-    inset: 13% 8%;
-  }
-
-  .stage-foot {
-    left: 28px;
-    right: 28px;
-    bottom: 29px;
-  }
-
-  .dwell-marks {
-    bottom: 18px;
-  }
-
-  .control-panel {
-    display: block;
-  }
-
-  .panel-section {
-    border-right: 0;
+  .work-area .live-summary h1 {
+    font-size: 26px;
   }
 }
 
@@ -1560,34 +1258,27 @@ summary:focus-visible {
     transition-duration: 0.01ms !important;
   }
 
-  /* 어절이 움직이지 않고 밝기만으로 나타나고 사라집니다. */
-  .is-entering .verse-word,
-  .is-entering .verse-reference,
-  .is-leaving .verse-word,
-  .is-leaving .verse-reference {
+  /* 흐려지지 않고 밝기만으로 나타나고 사라집니다. */
+  .verse-layer.is-entering,
+  .verse-layer.is-leaving {
+    animation-name: verse-fade-in;
     animation-duration: 260ms !important;
     animation-delay: 0ms !important;
   }
 
-  @keyframes verse-word-in {
+  .verse-layer.is-leaving {
+    animation-name: verse-fade-out;
+  }
+
+  @keyframes verse-fade-in {
     from {
       opacity: 0;
-      transform: none;
-    }
-    to {
-      opacity: 1;
-      transform: none;
     }
   }
 
-  @keyframes verse-word-out {
-    from {
-      opacity: 1;
-      transform: none;
-    }
+  @keyframes verse-fade-out {
     to {
       opacity: 0;
-      transform: none;
     }
   }
 }

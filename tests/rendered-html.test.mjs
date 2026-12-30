@@ -35,18 +35,24 @@ test("운영자 화면을 서버에서 렌더링한다", async () => {
   assert.match(html, /<html lang="ko">/i);
   assert.match(html, /<title>MOMENT/);
   assert.match(html, /머무름이 말씀을 변화시키는 설치 작업/);
-  assert.match(html, /하나님의 형상대로 사람을 창조하시되/);
+  // 본문은 어절마다 태그로 나뉘어 있으므로 태그를 걷어내고 봅니다.
+  assert.match(
+    html.replace(/<[^>]+>/g, ""),
+    /하나님의 형상대로 사람을 창조하시되/,
+  );
   assert.match(html, /창세기 1:27/);
-  assert.match(html, /세로 화면에 관객용 열기/);
-  assert.match(html, /사람 없음/);
-  assert.match(html, /말씀 순서/);
+  assert.match(html, /관객용 화면 열기/);
+  assert.match(html, /카메라 켜기/);
+  for (const tab of ["전시 중", "맞추기", "말씀"]) {
+    assert.match(html, new RegExp(`>${tab}</button>`));
+  }
 
-  // 어절마다 나뉘어 시간차 애니메이션을 받을 수 있는 형태여야 합니다.
-  assert.match(html, /<span class="verse-word" style="--word-delay:/);
+  // 말씀 한 겹이 전환 시간을 넘겨받아야 합니다.
+  assert.match(html, /--verse-duration:\d+ms/);
   // 첫 화면은 애니메이션 없이 바로 보여야 합니다.
   assert.doesNotMatch(html, /verse-layer is-entering/);
-  // 미리보기는 실제 전시 화면과 같은 세로 비율입니다.
-  assert.match(html, /stage-wrap is-portrait-preview/);
+  // 관객용 창이 열리기 전에는 가로 화면으로 미리 봅니다.
+  assert.match(html, /--preview-aspect:1\.77/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape/);
   assert.doesNotMatch(html, /react-loading-skeleton/);
 });
@@ -57,7 +63,7 @@ test("관객용 경로는 작품 화면만 렌더링한다", async () => {
 
   assert.equal(response.status, 200);
   assert.match(html, /말씀 작품 화면/);
-  assert.doesNotMatch(html, /작품 제어판/);
+  assert.doesNotMatch(html, /관리 화면/);
   assert.doesNotMatch(html, /관객용 화면 열기/);
 });
 

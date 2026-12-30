@@ -15,6 +15,8 @@ const eslintConfig = defineConfig([
     ".wrangler/**",
     // 배포를 위해 그대로 포함한 MediaPipe 벤더 런타임입니다.
     "public/mediapipe/**",
+    // 같은 이유로 포함한 ONNX Runtime Web입니다.
+    "public/ort/**",
     "next-env.d.ts",
   ]),
 ]);

@@ -5,10 +5,23 @@ export type PresencePhase =
   | "transitioning"
   | "cooldown"
   /**
-   * 같은 관객이 계속 머물러 이번 방문에 허용된 만큼 말씀을 다 넘긴
-   * 상태입니다. 사람이 완전히 떠나면 다시 처음부터 반응합니다.
+   * 앞에 있는 사람이 모두 자기 말씀을 받은 상태입니다. 아직 받지 않은
+   * 사람이 와서 머무르면 곧바로 다시 반응합니다.
    */
   | "resting";
+
+/** 엔진이 알아야 하는 관객 상황 */
+export type Audience = {
+  /** 이미 말씀을 받은 사람이 아직 앞에 있는지 */
+  servedPresent: boolean;
+  /** 마지막 말씀을 받은 사람이 모두 떠났는지 */
+  readerLeft: boolean;
+};
+
+export const EMPTY_AUDIENCE: Audience = {
+  servedPresent: false,
+  readerLeft: false,
+};
 
 export type PresenceTiming = {
   warmupMs: number;
@@ -17,11 +30,6 @@ export type PresenceTiming = {
   cooldownMs: number;
   absenceGraceMs: number;
   absenceDecayRate: number;
-  /**
-   * 사람이 한 번 와서 떠나기 전까지 넘길 수 있는 말씀의 최대 개수입니다.
-   * 0이면 제한하지 않습니다.
-   */
-  maxVersesPerVisit: number;
 };
 
 export type PresenceEngineState = {
@@ -39,8 +47,11 @@ export type PresenceEngineState = {
    */
   orderIndex: number;
   previousOrderIndex: number;
-  /** 지금 머무는 사람들이 이번 방문에 넘긴 말씀 수 */
-  versesThisVisit: number;
+  /**
+   * 머무름이 다 차서 바뀐 횟수입니다. 운영자가 손으로 넘긴 것은 세지
+   * 않습니다. 이 값이 늘면 누가 말씀을 받았는지 적습니다.
+   */
+  versesFromPresence: number;
 };
 
 const clamp = (value: number, min: number, max: number) =>
@@ -60,16 +71,21 @@ export function createPresenceEngine(
     cooldownRemainingMs: 0,
     orderIndex: initialOrderIndex,
     previousOrderIndex: initialOrderIndex,
-    versesThisVisit: 0,
+    versesFromPresence: 0,
   };
 }
 
+/**
+ * rawPresent는 "아직 말씀을 받지 않은 사람이 머무르고 있는가"입니다. 이미
+ * 받은 사람만 있으면 false이고, 그 사실은 audience로 따로 받습니다.
+ */
 export function advancePresenceEngine(
   previous: PresenceEngineState,
   rawPresent: boolean,
   deltaMs: number,
   timing: PresenceTiming,
   orderLength: number,
+  audience: Audience = EMPTY_AUDIENCE,
 ): PresenceEngineState {
   const dt = clamp(Number.isFinite(deltaMs) ? deltaMs : 0, 0, 1000);
   const next = { ...previous, rawPresent };
@@ -103,49 +119,27 @@ export function advancePresenceEngine(
     return next;
   }
 
-  const visitLimit = Math.max(0, Math.floor(timing.maxVersesPerVisit));
-  const visitExhausted =
-    visitLimit > 0 && previous.versesThisVisit >= visitLimit;
-
   if (previous.phase === "cooldown") {
-    next.cooldownRemainingMs = Math.max(
-      0,
-      previous.cooldownRemainingMs - dt,
-    );
+    // 쉬는 시간은 말씀을 받은 사람이 읽는 시간입니다. 그 사람이 떠났으면
+    // 다음 사람을 기다리게 할 이유가 없으므로 바로 끝냅니다.
+    next.cooldownRemainingMs = audience.readerLeft
+      ? 0
+      : Math.max(0, previous.cooldownRemainingMs - dt);
     next.chargeMs = 0;
 
     if (next.cooldownRemainingMs === 0) {
       next.phase = next.confirmedPresent
-        ? visitExhausted
-          ? "resting"
-          : "gathering"
+        ? "gathering"
         : rawPresent
           ? "warming"
-          : "idle";
+          : audience.servedPresent
+            ? "resting"
+            : "idle";
     }
     return next;
-  }
-
-  // 같은 관객이 계속 머무는 동안에는 더 넘기지 않고 기다립니다. 사람이
-  // 완전히 떠나면 아래 idle 분기에서 방문 기록이 지워집니다.
-  if (previous.phase === "resting") {
-    next.chargeMs = 0;
-    if (!next.confirmedPresent && !rawPresent) {
-      next.phase = "idle";
-      next.versesThisVisit = 0;
-    } else {
-      next.phase = "resting";
-      return next;
-    }
   }
 
   const justConfirmed = !wasConfirmed && next.confirmedPresent;
-
-  if (next.confirmedPresent && visitExhausted) {
-    next.phase = "resting";
-    next.chargeMs = 0;
-    return next;
-  }
 
   if (next.confirmedPresent) {
     next.phase = "gathering";
@@ -165,10 +159,7 @@ export function advancePresenceEngine(
   } else if (rawPresent) {
     next.phase = "warming";
   } else {
-    next.phase = "idle";
-    // 아무도 없으므로 이번 방문은 끝났습니다. 다음 관객은 처음부터
-    // 반응을 받습니다.
-    next.versesThisVisit = 0;
+    next.phase = audience.servedPresent ? "resting" : "idle";
     if (next.absenceRunMs >= Math.max(0, timing.absenceGraceMs)) {
       next.chargeMs = Math.max(
         0,
@@ -178,7 +169,10 @@ export function advancePresenceEngine(
   }
 
   if (next.chargeMs >= Math.max(1, timing.requiredPresenceMs)) {
-    return forceNextVerse(next, orderLength);
+    return {
+      ...forceNextVerse(next, orderLength),
+      versesFromPresence: previous.versesFromPresence + 1,
+    };
   }
 
   return next;
@@ -196,7 +190,6 @@ export function forceNextVerse(
     orderIndex: (previous.orderIndex + 1) % safeLength,
     transitionElapsedMs: 0,
     cooldownRemainingMs: 0,
-    versesThisVisit: previous.versesThisVisit + 1,
   };
 }
 
@@ -217,7 +210,7 @@ const NUMERIC_FIELDS = [
   "cooldownRemainingMs",
   "orderIndex",
   "previousOrderIndex",
-  "versesThisVisit",
+  "versesFromPresence",
 ] as const;
 
 /**
@@ -248,12 +241,4 @@ export function getChargeProgress(
   timing: PresenceTiming,
 ) {
   return clamp(state.chargeMs / Math.max(1, timing.requiredPresenceMs), 0, 1);
-}
-
-export function getTransitionProgress(
-  state: PresenceEngineState,
-  timing: PresenceTiming,
-) {
-  if (state.phase !== "transitioning") return 1;
-  return clamp(state.transitionElapsedMs / Math.max(1, timing.transitionMs), 0, 1);
 }
